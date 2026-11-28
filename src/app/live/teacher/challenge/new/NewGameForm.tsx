@@ -1,7 +1,8 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { loadTeamPrefs, saveTeamPrefs } from "@/live/components/board/questions";
 import { Alert, Button, Card, Field, Input, Select, Toggle } from "@/live/components/ui";
 import { Flag, Heart, Hourglass, Play, Swords } from "lucide-react";
 import { Icon, type IconName } from "@/live/components/Icon";
@@ -53,6 +54,8 @@ export function NewGameForm({ classes, activities, defaults }: { classes: { id: 
   });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // The teacher's usual number of teams (set on the Board games page), up to the 6 a phone game allows.
+  useEffect(() => { const n = Math.min(6, loadTeamPrefs().count); if (n !== 2) setSet((x) => ({ ...x, team_count: n })); }, []);
   const patch = (p: Partial<GameSettings>) => setSet({ ...set, ...p });
   const mode = set.mode ?? "classic";
   const pickMode = (m: GameMode) => patch({
@@ -172,6 +175,7 @@ export function NewGameForm({ classes, activities, defaults }: { classes: { id: 
           setBusy(true); setErr(null);
           try {
             const settings = mode === "self_paced" ? { ...set, closes_at: new Date(closes).toISOString() } : set;
+            if (set.team_mode) saveTeamPrefs(set.team_count, loadTeamPrefs().names);
             const g = await rpc<{ id: string }>("create_game", { p_class: cls, p_activity: act, p_settings: settings, p_session: lessonClass && cls === lessonClass ? defaults.sessionId ?? null : null, p_title: title || null });
             router.push(`/live/teacher/challenge/${g.id}`);
           } catch (e) { setErr(errorText(e)); setBusy(false); }

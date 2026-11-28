@@ -14,7 +14,7 @@ export default async function ChallengeList() {
   return (
     <div className="page">
       <PageHeader eyebrow="Live lessons" title="Quiz games" subtitle="Classic, team battle, survival, race or self-paced homework games, with power-ups, streaks and comebacks. Points unlock characters."
-        actions={<Link href="/live/teacher/challenge/new" className="btn btn-primary no-underline">New game</Link>} />
+        actions={<><Link href="/live/teacher/board" className="btn btn-secondary no-underline">Board games</Link><Link href="/live/teacher/challenge/new" className="btn btn-primary no-underline">New game</Link></>} />
       {games.length === 0 ? <Empty title="No games yet">Turn any quiz into a game for the whole class, or set one as homework.</Empty> : (
         <div className="card overflow-hidden"><table className="table">
           <thead><tr><th>Game</th><th>Mode</th><th>Class</th><th>Players</th><th>Status</th><th>Created</th><th /></tr></thead>

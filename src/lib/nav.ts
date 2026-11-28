@@ -53,6 +53,7 @@ export const NAV: NavGroup[] = [
     { href: "/live/teacher", label: "Live lessons", roles: TEACH, module: "live" },
     { href: "/live/teacher/lessons", label: "Lesson slides & activities", roles: TEACH, module: "live" },
     { href: "/live/teacher/challenge", label: "Quiz games", roles: TEACH, module: "live" },
+    { href: "/live/teacher/board", label: "Board games (tug of war & teams)", roles: TEACH, module: "live", hint: "Team games on the interactive panel, no phones" },
     { href: "/live/teacher/questions", label: "Lesson questions", roles: TEACH, module: "live" },
     { href: "/live/teacher/media", label: "Pictures & videos", roles: TEACH, module: "live" },
     { href: "/live/teacher/reports", label: "Live lesson reports", roles: TEACH, module: "live" },
