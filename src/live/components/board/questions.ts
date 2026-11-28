@@ -61,7 +61,8 @@ export function listDeck(pool: BoardQ[], r: () => number = Math.random): Deck {
     }
     const q = order.shift()!;
     last = q;
-    return q.options ? { ...q, options: shuffle(q.options, r) } : q;
+    // Always a new object, so the answer pad clears even when the same question comes round again.
+    return q.options ? { ...q, options: shuffle(q.options, r) } : { ...q };
   } };
 }
 

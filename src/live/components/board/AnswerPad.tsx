@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Delete } from "lucide-react";
 import { cn } from "@/live/lib/utils";
 import { isRight, type BoardQ, type Team } from "./questions";
@@ -14,11 +14,20 @@ export function AnswerPad({ team, q, onAnswer, disabled, compact, flash }: {
   /** Shown briefly after an answer. */
   flash?: "right" | "wrong" | null;
 }) {
-  const [typed, setTyped] = useState("");
-  useEffect(() => setTyped(""), [q]);
+  // The digits live in a ref too: quick taps (digit then ✓ before a re-render) must check what was typed.
+  const [typed, setTypedState] = useState("");
+  const typedRef = useRef("");
+  const setTyped = (fn: (t: string) => string) => { typedRef.current = fn(typedRef.current); setTypedState(typedRef.current); };
+  const answered = useRef(false);
+  useEffect(() => { typedRef.current = ""; setTypedState(""); answered.current = false; }, [q]);
   const off = disabled || Boolean(flash);
-  const press = (fn: () => void) => (e: React.PointerEvent) => { e.preventDefault(); if (!off) fn(); };
-  const submit = (given: string) => { if (given.trim()) onAnswer(isRight(q, given)); };
+  // Touch and mouse act on pointer-down; Enter/Space (a click with no pointer, detail 0) act on click.
+  const press = (fn: () => void) => ({
+    onPointerDown: (e: React.PointerEvent) => { e.preventDefault(); if (!off && !answered.current) fn(); },
+    onClick: (e: React.MouseEvent) => { if (e.detail === 0 && !off && !answered.current) fn(); }
+  });
+  // One answer per question, even if a second tap lands before the pad locks.
+  const submit = (given: string) => { if (!given.trim() || answered.current) return; answered.current = true; onAnswer(isRight(q, given)); };
   const key = "grid h-full min-h-0 place-items-center rounded-xl bg-white font-display font-bold text-ink-900 shadow-sm ring-1 ring-ink-200 active:scale-95 active:bg-ink-100 select-none touch-none";
 
   return (
@@ -34,7 +43,7 @@ export function AnswerPad({ team, q, onAnswer, disabled, compact, flash }: {
       {q.options ? (
         <div className={cn("grid min-h-0 flex-1 gap-2", q.options.length > 2 ? "grid-cols-2" : "grid-cols-1")}>
           {q.options.map((o) => (
-            <button key={o} type="button" disabled={off} onPointerDown={press(() => submit(o))}
+            <button key={o} type="button" disabled={off} {...press(() => submit(o))}
               className={cn(key, "px-2 text-center leading-tight", compact ? "text-base" : "text-xl")}>{o}</button>
           ))}
         </div>
@@ -43,12 +52,12 @@ export function AnswerPad({ team, q, onAnswer, disabled, compact, flash }: {
           <div className={cn("mb-2 rounded-xl bg-white text-center font-display font-bold tabular-nums text-ink-900 ring-1 ring-ink-200", compact ? "py-1 text-2xl" : "py-2 text-4xl")} aria-live="polite">{typed || " "}</div>
           <div className={cn("grid min-h-0 flex-1 grid-cols-3 gap-2", compact ? "text-xl" : "text-3xl")}>
             {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => (
-              <button key={d} type="button" disabled={off} className={key} onPointerDown={press(() => setTyped((t) => (t + d).slice(0, 6)))}>{d}</button>
+              <button key={d} type="button" disabled={off} className={key} {...press(() => setTyped((t) => (t + d).slice(0, 6)))}>{d}</button>
             ))}
-            <button type="button" disabled={off} aria-label="Delete" className={cn(key, "text-rose-700")} onPointerDown={press(() => setTyped((t) => t.slice(0, -1)))}><Delete className="h-6 w-6" /></button>
-            <button type="button" disabled={off} className={key} onPointerDown={press(() => setTyped((t) => (t + "0").slice(0, 6)))}>0</button>
+            <button type="button" disabled={off} aria-label="Delete" className={cn(key, "text-rose-700")} {...press(() => setTyped((t) => t.slice(0, -1)))}><Delete className="h-6 w-6" /></button>
+            <button type="button" disabled={off} className={key} {...press(() => setTyped((t) => (t + "0").slice(0, 6)))}>0</button>
             <button type="button" disabled={off} aria-label="Check answer" className={cn(key, "text-white ring-0")} style={{ background: team.color }}
-              onPointerDown={press(() => submit(typed))}><Check className="h-7 w-7" strokeWidth={3} /></button>
+              {...press(() => submit(typedRef.current))}><Check className="h-7 w-7" strokeWidth={3} /></button>
           </div>
         </>
       )}

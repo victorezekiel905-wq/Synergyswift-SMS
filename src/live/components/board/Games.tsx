@@ -16,15 +16,19 @@ function useCountdown(seconds: number, running: boolean, onDone: () => void, res
   const [left, setLeft] = useState(seconds);
   const done = useRef(onDone); done.current = onDone;
   useEffect(() => setLeft(seconds), [seconds, restart]);
+  // The interval only counts down; reaching zero is handled below, once, outside the state update.
   useEffect(() => {
     if (!seconds || !running) return;
-    const t = window.setInterval(() => setLeft((s) => {
-      if (s <= 1) { window.clearInterval(t); window.setTimeout(() => done.current(), 0); return 0; }
-      if (s <= 6) getSound().effect("tick");
-      return s - 1;
-    }), 1000);
+    const t = window.setInterval(() => setLeft((s) => Math.max(0, s - 1)), 1000);
     return () => window.clearInterval(t);
   }, [seconds, running, restart]);
+  const fired = useRef(false);
+  useEffect(() => { fired.current = false; }, [seconds, restart]);
+  useEffect(() => {
+    if (!seconds || !running) return;
+    if (left === 0) { if (!fired.current) { fired.current = true; done.current(); } }
+    else if (left <= 5) getSound().effect("tick");
+  }, [left, seconds, running]);
   return left;
 }
 
@@ -69,7 +73,8 @@ export function TugOfWar({ teams, decks, target, seconds, onEnd }: {
   const [over, setOver] = useState(false);
   const { qs, flash, answer } = useTeamQuestions(decks);
   const posRef = useRef(0);
-  const finish = useCallback((r: Result) => { if (!over) { setOver(true); getSound().effect("fanfare"); window.setTimeout(() => onEnd(r), 900); } }, [over, onEnd]);
+  const ended = useRef(false);
+  const finish = (r: Result) => { if (ended.current) return; ended.current = true; setOver(true); getSound().effect("fanfare"); window.setTimeout(() => onEnd(r), 900); };
   const left = useCountdown(seconds, !over, () => {
     const p = posRef.current;
     finish({ winners: p < 0 ? [0] : p > 0 ? [1] : [], note: "Time up" });
@@ -126,7 +131,8 @@ export function TeamRace({ teams, decks, target, seconds, onEnd }: {
   const stepsRef = useRef(steps);
   const [over, setOver] = useState(false);
   const { qs, flash, answer } = useTeamQuestions(decks);
-  const finish = (r: Result) => { if (!over) { setOver(true); getSound().effect("fanfare"); window.setTimeout(() => onEnd(r), 900); } };
+  const ended = useRef(false);
+  const finish = (r: Result) => { if (ended.current) return; ended.current = true; setOver(true); getSound().effect("fanfare"); window.setTimeout(() => onEnd(r), 900); };
   const left = useCountdown(seconds, !over, () => {
     const s = stepsRef.current, best = Math.max(...s);
     finish({ winners: best > 0 ? s.flatMap((x, i) => (x === best ? [i] : [])) : [], scores: s, note: "Time up" });
@@ -279,7 +285,7 @@ export function SquareCapture({ teams, deck, onEnd }: { teams: Team[]; deck: Dec
         <p className="mb-3 font-display text-2xl font-bold" style={{ color: t.color }}>{picked === null ? `${t.name}: choose a square` : `${t.name}: answer to win the square`}</p>
         <div className="grid aspect-square h-full max-h-[70vh] gap-2" style={{ gridTemplateColumns: `repeat(${size}, minmax(0, 1fr))` }}>
           {cells.map((c, k) => (
-            <button key={k} type="button" onPointerDown={(e) => { e.preventDefault(); pick(k); }} disabled={c !== null}
+            <button key={k} type="button" onPointerDown={(e) => { e.preventDefault(); pick(k); }} onClick={(e) => { if (e.detail === 0) pick(k); }} disabled={c !== null}
               aria-label={c === null ? `Square ${k + 1}, free` : `Square ${k + 1}, ${teams[c]!.name}`}
               className={cn("grid place-items-center rounded-2xl font-display text-4xl font-bold text-white shadow-sm transition-all select-none touch-none",
                 c === null ? "bg-ink-100 hover:bg-ink-200" : "", picked === k && "ring-8 ring-offset-2")}
