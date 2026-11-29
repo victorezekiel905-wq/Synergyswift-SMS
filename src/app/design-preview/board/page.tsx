@@ -1,13 +1,14 @@
 "use client";
 import { useMemo, useState, useEffect } from "react";
 import { ToastProvider } from "@/live/components/ui";
-import { BoardGames } from "@/live/components/board/BoardGames";
+import { BoardGames, PlayGame, type GameId } from "@/live/components/board/BoardGames";
 import { QuizShow, SquareCapture, TeamRace, TugOfWar, Winners } from "@/live/components/board/Games";
 import { defaultTeams, listDeck, mathsDeck, parseTyped } from "@/live/components/board/questions";
 
 /**
- * The board games with sample questions, for reviewing the design: /design-preview/board?game=tug|race|show|capture|end
- * (no game: the setup page). Only available in builds made with NEXT_PUBLIC_DESIGN_PREVIEW=1.
+ * The board games with sample questions, for reviewing the design:
+ * /design-preview/board?game=<id>&teams=4&secs=120&target=6&rounds=6 (game=end: the winners screen;
+ * no game: the setup page). Only available in builds made with NEXT_PUBLIC_DESIGN_PREVIEW=1.
  */
 const ICT = parseTyped(`Which device is used to print? | Printer | Mouse | Scanner | Speaker
 The brain of the computer is the: | CPU | Monitor | Keyboard | Mouse
@@ -18,12 +19,14 @@ export default function BoardPreview() {
   const [teams, setTeams] = useState(4);
   const [secs, setSecs] = useState(120);
   const [target, setTarget] = useState(0);
+  const [rounds, setRounds] = useState(6);
   const [ended, setEnded] = useState<string | null>(null);
   useEffect(() => {
     const p = new URLSearchParams(location.search);
     setGame(p.get("game")); setTeams(Number(p.get("teams")) || 4);
     if (p.has("secs")) setSecs(Number(p.get("secs")));
     if (p.has("target")) setTarget(Number(p.get("target")));
+    if (p.has("rounds")) setRounds(Number(p.get("rounds")));
   }, []);
   const t = useMemo(() => defaultTeams(8), []);
   const decks = useMemo(() => Array.from({ length: 8 }, (_, i) => (i % 2 ? listDeck(ICT) : mathsDeck(["+", "×"], "medium"))), []);
@@ -39,7 +42,8 @@ export default function BoardPreview() {
               : game === "race" ? <TeamRace teams={t.slice(0, teams)} decks={decks.slice(0, teams)} target={target || 10} seconds={secs} onEnd={end} />
               : game === "show" ? <QuizShow teams={t.slice(0, teams)} deck={decks[1]!} rounds={target || 10} seconds={secs > 60 ? 20 : secs} onEnd={end} />
               : game === "capture" ? <SquareCapture teams={t.slice(0, teams > 4 ? 4 : teams)} deck={decks[0]!} onEnd={end} />
-              : <Winners teams={t.slice(0, 4)} result={{ winners: [2], scores: [5, 7, 9, 3], note: "Time up" }} onAgain={() => setEnded("again")} onSettings={() => setEnded("settings")} />}
+              : game === "end" ? <Winners teams={t.slice(0, 4)} result={{ winners: [2], scores: [5, 7, 9, 3], note: "Time up" }} onAgain={() => setEnded("again")} onSettings={() => setEnded("settings")} />
+              : <PlayGame id={game as GameId} teams={t.slice(0, teams)} decks={decks.slice(0, teams)} target={target || 6} seconds={secs} rounds={rounds} qSeconds={secs > 60 ? 20 : secs} onEnd={end} />}
           </div>
         </div>
       )}

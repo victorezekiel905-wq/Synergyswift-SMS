@@ -12,7 +12,7 @@ export type Result = { winners: number[]; scores?: number[]; note?: string };
 type Flash = "right" | "wrong" | null;
 
 /** Seconds left; calls onDone once at zero. 0 seconds means no timer. */
-function useCountdown(seconds: number, running: boolean, onDone: () => void, restart: unknown = null) {
+export function useCountdown(seconds: number, running: boolean, onDone: () => void, restart: unknown = null) {
   // The time left belongs to one round (restart) and one length (seconds): a new round starts full
   // in the very same render, so the last round's zero can never end the new one.
   const [st, setSt] = useState({ k: restart, s: seconds, left: seconds });
@@ -34,22 +34,37 @@ function useCountdown(seconds: number, running: boolean, onDone: () => void, res
   return left;
 }
 
-const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+export const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
-/** Each team's own question and the short flash after an answer. */
-function useTeamQuestions(decks: Deck[]) {
+/** Each team's own question, when it appeared (for speed bonuses), and the short flash after an answer. */
+export function useTeamQuestions(decks: Deck[]) {
   const [qs, setQs] = useState<BoardQ[]>(() => decks.map((d) => d.next()));
   const [flash, setFlash] = useState<Flash[]>(() => decks.map(() => null));
+  const shownAt = useRef<number[]>(decks.map(() => Date.now()));
   const answer = useCallback((i: number, right: boolean) => {
     getSound().effect(right ? "correct" : "wrong");
     setFlash((f) => f.map((x, j) => (j === i ? (right ? "right" : "wrong") : x)));
     window.setTimeout(() => {
       setFlash((f) => f.map((x, j) => (j === i ? null : x)));
       setQs((q) => q.map((x, j) => (j === i ? decks[i]!.next() : x)));
+      shownAt.current[i] = Date.now();
     }, right ? 450 : 1200);
   }, [decks]);
-  return { qs, flash, answer };
+  /** Seconds since team i's question appeared. */
+  const secondsOn = (i: number) => (Date.now() - (shownAt.current[i] ?? Date.now())) / 1000;
+  return { qs, flash, answer, secondsOn };
 }
+
+/** Ends a game once, with a fanfare and a short pause so the last move is seen. */
+export function useFinish(onEnd: (r: Result) => void) {
+  const ended = useRef(false);
+  const [over, setOver] = useState(false);
+  const finish = (r: Result) => { if (ended.current) return; ended.current = true; setOver(true); getSound().effect("fanfare"); window.setTimeout(() => onEnd(r), 900); };
+  return { over, finish };
+}
+
+/** The teams with the highest score (none when nobody scored). */
+export const leaders = (scores: number[]) => { const best = Math.max(...scores); return best > 0 ? scores.flatMap((x, i) => (x === best ? [i] : [])) : []; };
 
 // ---------------------------------------------------------------- Tug of war
 
@@ -67,8 +82,29 @@ function Puller({ x, color, dir }: { x: number; color: string; dir: 1 | -1 }) {
   );
 }
 
-export function TugOfWar({ teams, decks, target, seconds, onEnd }: {
+/** Two arms locked over a table: the clasped hands lean towards the team that is losing. */
+function ArmWrestle({ teams, pos, target }: { teams: Team[]; pos: number; target: number }) {
+  const a = (-pos / target) * (75 * Math.PI / 180); // team 1 ahead (pos < 0): hands go over to team 2's side
+  const hx = 300 + 105 * Math.sin(a), hy = 196 - 105 * Math.cos(a);
+  const arm = (ex: number) => `M${ex} 196 L${hx.toFixed(1)} ${hy.toFixed(1)}`;
+  const tween = { transition: "d .45s cubic-bezier(.3,1.4,.5,1), cx .45s cubic-bezier(.3,1.4,.5,1), cy .45s cubic-bezier(.3,1.4,.5,1)" };
+  return (
+    <svg viewBox="0 0 600 260" className="mt-2 w-full" role="img" aria-label={pos === 0 ? "Arms level" : `${pos < 0 ? teams[0]!.name : teams[1]!.name} is ${Math.abs(pos)} of ${target} ahead`}>
+      <rect x={60} y={196} width={480} height={22} rx={6} fill="#92400e" />
+      <rect x={80} y={218} width={18} height={42} fill="#78350f" /><rect x={502} y={218} width={18} height={42} fill="#78350f" />
+      <rect x={110} y={186} width={60} height={10} rx={3} fill={teams[1]!.color} opacity={0.35} />
+      <rect x={430} y={186} width={60} height={10} rx={3} fill={teams[0]!.color} opacity={0.35} />
+      <path d={arm(210)} style={{ ...tween, d: `path("${arm(210)}")` } as React.CSSProperties} stroke={teams[0]!.color} strokeWidth={34} strokeLinecap="round" fill="none" />
+      <path d={arm(390)} style={{ ...tween, d: `path("${arm(390)}")` } as React.CSSProperties} stroke={teams[1]!.color} strokeWidth={34} strokeLinecap="round" fill="none" />
+      <circle cx={hx} cy={hy} r={24} style={tween} fill="#f2c9a0" stroke="#0f172a" strokeWidth={2} />
+    </svg>
+  );
+}
+
+export function TugOfWar({ teams, decks, target, seconds, onEnd, skin = "rope" }: {
   teams: Team[]; decks: Deck[]; target: number; seconds: number; onEnd: (r: Result) => void;
+  /** The same contest drawn as a rope (tug of war) or as two arms on a table (arm wrestle). */
+  skin?: "rope" | "arm";
 }) {
   const [pos, setPos] = useState(0); // below 0: the rope is on team 1's side
   const [pulls, setPulls] = useState([0, 0]);
@@ -103,7 +139,7 @@ export function TugOfWar({ teams, decks, target, seconds, onEnd }: {
           {seconds > 0 && <span className={cn("rounded-xl bg-white px-4 py-1 tabular-nums shadow-sm", left <= 10 && "text-rose-700")}>{clock(left)}</span>}
           <span style={{ color: teams[1]!.color }}>{pulls[1]}</span>
         </div>
-        <svg viewBox="0 0 600 260" className="mt-2 w-full" role="img" aria-label={`Rope ${pos === 0 ? "in the middle" : `${Math.abs(pos)} step${Math.abs(pos) === 1 ? "" : "s"} towards ${pos < 0 ? teams[0]!.name : teams[1]!.name}`}`}>
+        {skin === "arm" ? <ArmWrestle teams={teams} pos={pos} target={target} /> : <svg viewBox="0 0 600 260" className="mt-2 w-full" role="img" aria-label={`Rope ${pos === 0 ? "in the middle" : `${Math.abs(pos)} step${Math.abs(pos) === 1 ? "" : "s"} towards ${pos < 0 ? teams[0]!.name : teams[1]!.name}`}`}>
           <rect x={0} y={214} width={600} height={46} fill="#86efac" />
           <line x1={300} y1={40} x2={300} y2={240} stroke="#0f172a" strokeWidth={2} strokeDasharray="6 6" />
           <line x1={300 - 190} y1={190} x2={300 - 190} y2={240} stroke={teams[0]!.color} strokeWidth={5} />
@@ -116,8 +152,10 @@ export function TugOfWar({ teams, decks, target, seconds, onEnd }: {
             <Puller x={410} color={teams[1]!.color} dir={1} />
             <Puller x={480} color={teams[1]!.color} dir={1} />
           </g>
-        </svg>
-        <p className="mt-2 text-center text-sm font-medium text-ink-600">Every right answer pulls the rope one step. Pull the red marker past your line ({target} steps) to win.</p>
+        </svg>}
+        <p className="mt-2 text-center text-sm font-medium text-ink-600">{skin === "arm"
+          ? `Every right answer pushes the arms your way. Pin the other team's arm to the table (${target} pushes) to win.`
+          : `Every right answer pulls the rope one step. Pull the red marker past your line (${target} steps) to win.`}</p>
       </div>
       <AnswerPad team={teams[1]!} q={qs[1]!} flash={flash[1]} disabled={over} onAnswer={(r) => onAnswer(1, r)} />
     </div>

@@ -13,7 +13,7 @@ export default async function BoardGamesPage() {
   return (
     <div className="page max-w-5xl">
       <PageHeader eyebrow="Live lessons" title="Board games"
-        subtitle="Team games for the interactive panel: tug of war, team race, quiz show and square capture. Students come to the board in teams; no phones or join codes."
+        subtitle="14 team games for the interactive panel: tug of war, arm wrestle, penalty shootout, car race, boxing, balloon pop, tower build, king of the hill, territory, bomb defuse and more. Students come to the board in teams; no phones or join codes."
         actions={<Link href="/live/teacher/challenge" className="btn btn-secondary no-underline">Quiz games on phones</Link>} />
       <BoardGames activities={(data ?? []) as never} />
     </div>

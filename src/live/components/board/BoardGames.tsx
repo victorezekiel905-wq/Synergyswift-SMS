@@ -1,17 +1,30 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { Flag, Grid3x3, Maximize, Mic, Minimize, Volume2, VolumeX, X } from "lucide-react";
+import { Bomb, Boxes, Car, Coins, Flag, Grid3x3, Hand, Map as MapIcon, Maximize, Mic, Minimize, Mountain, PartyPopper, Swords, Target, Volume2, VolumeX, X } from "lucide-react";
 import { Alert, Button, Card, Field, Input, Select, Textarea } from "@/live/components/ui";
 import { createClient } from "@/live/lib/supabase/client";
 import { getSound } from "@/live/lib/sound";
 import { cn } from "@/live/lib/utils";
 import { QuizShow, SquareCapture, TeamRace, TugOfWar, Winners, type Result } from "./Games";
+import { BalloonPop, BetAndAnswer, BombDefuse, Boxing, CarRace, KingOfTheHill, PenaltyShootout, Territory, TowerBuild } from "./Games2";
 import {
   defaultTeams, fromLesson, listDeck, loadTeamPrefs, mathsDeck, parseTyped, saveTeamPrefs, selfMarking,
   TEAM_COLORS, type BoardQ, type Deck, type MathsLevel, type MathsOp, type QuestionRow, type Team
 } from "./questions";
 
-type GameId = "tug" | "race" | "show" | "capture";
+type GameId = "tug" | "arm" | "shootout" | "car" | "boxing" | "race" | "balloon" | "tower" | "hill" | "show" | "bet" | "capture" | "territory" | "bomb";
+
+/** What each game lets the teacher set, with its defaults. */
+type Rules = {
+  target?: { label: string; options: number[]; def: number };
+  time?: { def: number; required?: boolean };
+  rounds?: { label: string; options: number[]; def: number };
+  /** Seconds per question (quiz show) or per kick (shootout). */
+  qTime?: { label: string; def: number };
+  /** False: the teacher marks answers, so word answers can be used too. */
+  selfMarking?: boolean;
+};
+type Group = "Two teams, head to head" | "Many teams at once" | "Turns and strategy" | "You run it";
 
 /** Rope icon for Tug of war (lucide has none). */
 function RopeIcon({ className }: { className?: string }) {
@@ -20,16 +33,50 @@ function RopeIcon({ className }: { className?: string }) {
   </svg>;
 }
 
-const GAMES: { id: GameId; name: string; text: string; teams: [number, number]; icon: (p: { className?: string }) => React.ReactNode }[] = [
-  { id: "tug", name: "Tug of war", teams: [2, 2], icon: RopeIcon,
-    text: "Two teams at the board, each with its own questions. Every right answer pulls the rope one step their way." },
-  { id: "race", name: "Team race", teams: [2, 6], icon: (p) => <Flag {...p} />,
+const TIME = (def: number, required = false) => ({ def, required });
+const GAMES: { id: GameId; name: string; group: Group; text: string; teams: [number, number]; rules: Rules; icon: (p: { className?: string }) => React.ReactNode }[] = [
+  { id: "tug", name: "Tug of war", group: "Two teams, head to head", teams: [2, 2], icon: RopeIcon,
+    rules: { target: { label: "Pulls to win", options: [3, 4, 5, 6, 8, 10], def: 6 }, time: TIME(120) },
+    text: "Each team has its own questions. Every right answer pulls the rope one step their way." },
+  { id: "arm", name: "Arm wrestle", group: "Two teams, head to head", teams: [2, 2], icon: (p) => <Hand {...p} />,
+    rules: { target: { label: "Pushes to win", options: [3, 4, 5, 6, 8, 10], def: 6 }, time: TIME(120) },
+    text: "Two arms locked on the table. Right answers push them your way; pin the other arm down to win." },
+  { id: "shootout", name: "Penalty shootout", group: "Two teams, head to head", teams: [2, 2], icon: (p) => <Target {...p} />,
+    rules: { qTime: { label: "Time per kick", def: 20 } },
+    text: "Same question for both: the shooter answering first scores, the keeper first saves. 5 kicks each, then sudden death." },
+  { id: "car", name: "Car race", group: "Two teams, head to head", teams: [2, 2], icon: (p) => <Car {...p} />,
+    rules: { target: { label: "Length of the track", options: [8, 10, 12, 15, 20], def: 15 }, time: TIME(180) },
+    text: "Right answers drive your car on; three in a row is a boost worth double. First across the line wins." },
+  { id: "boxing", name: "Boxing match", group: "Two teams, head to head", teams: [2, 2], icon: (p) => <Swords {...p} />,
+    rules: { time: TIME(180) },
+    text: "Each right answer is a punch; fast answers and combos hit harder. Knock the other team out." },
+  { id: "race", name: "Team race", group: "Many teams at once", teams: [2, 6], icon: (p) => <Flag {...p} />,
+    rules: { target: { label: "Steps to the finish", options: [5, 8, 10, 12, 15, 20], def: 10 }, time: TIME(180) },
     text: "Up to 6 teams side by side. Every right answer is a step along the track; first to the finish wins." },
-  { id: "show", name: "Quiz show", teams: [2, 8], icon: (p) => <Mic {...p} />,
+  { id: "balloon", name: "Balloon pop", group: "Many teams at once", teams: [2, 6], icon: (p) => <PartyPopper {...p} />,
+    rules: { target: { label: "Pumps to pop", options: [5, 6, 8, 10, 12], def: 8 }, time: TIME(120) },
+    text: "Every right answer pumps air into your team's balloon. The first balloon to pop wins." },
+  { id: "tower", name: "Tower build", group: "Many teams at once", teams: [2, 6], icon: (p) => <Boxes {...p} />,
+    rules: { target: { label: "Blocks to the goal", options: [6, 8, 10, 12, 15], def: 10 }, time: TIME(180) },
+    text: "Right answers add blocks. A wrong one wobbles the tower; two wrong in a row knock the top block off." },
+  { id: "hill", name: "King of the hill", group: "Many teams at once", teams: [2, 6], icon: (p) => <Mountain {...p} />,
+    rules: { time: TIME(120, true) },
+    text: "The team on the hill scores every second. Answer right to knock them off; most points when time is up wins." },
+  { id: "capture", name: "Square capture", group: "Turns and strategy", teams: [2, 4], icon: (p) => <Grid3x3 {...p} />, rules: {},
+    text: "Teams take turns to pick a square and answer to win it. A full line wins; a wrong answer passes the turn." },
+  { id: "territory", name: "Territory", group: "Turns and strategy", teams: [2, 4], icon: (p) => <MapIcon {...p} />,
+    rules: { rounds: { label: "Rounds", options: [4, 5, 6, 8, 10], def: 6 } },
+    text: "Claim land next to yours with one right answer, or attack a neighbour's with two in a row. Most land wins." },
+  { id: "bomb", name: "Bomb defuse", group: "Turns and strategy", teams: [2, 6], icon: (p) => <Bomb {...p} />, rules: {},
+    text: "Answer right to pass the bomb on. Nobody knows when the hidden fuse ends; whoever holds it then is out." },
+  { id: "show", name: "Quiz show", group: "You run it", teams: [2, 8], icon: (p) => <Mic {...p} />,
+    rules: { rounds: { label: "Questions", options: [5, 10, 15, 20, 30], def: 10 }, qTime: { label: "Time per question", def: 20 }, selfMarking: false },
     text: "One big question for the whole class. Teams answer aloud and you award the points. Works with any question." },
-  { id: "capture", name: "Square capture", teams: [2, 4], icon: (p) => <Grid3x3 {...p} />,
-    text: "Teams take turns to pick a square and answer to win it. A full line wins; a wrong answer passes the turn." }
+  { id: "bet", name: "Bet and answer", group: "You run it", teams: [2, 8], icon: (p) => <Coins {...p} />,
+    rules: { rounds: { label: "Rounds", options: [5, 8, 10, 12, 15], def: 8 }, selfMarking: false },
+    text: "Teams bet points before seeing each question; right wins the bet, wrong loses it. Leaders can be caught." }
 ];
+const GROUPS: Group[] = ["Two teams, head to head", "Many teams at once", "Turns and strategy", "You run it"];
 
 type Act = { id: string; title: string; lessons: { title: string } | null; questions: { count: number }[] };
 type Source = "maths" | "lesson" | "typed";
@@ -37,6 +84,30 @@ type Setup = {
   game: GameId; teams: Team[]; source: Source; ops: MathsOp[]; level: MathsLevel; activity: string; typed: string;
   target: number; seconds: number; rounds: number; qSeconds: number;
 };
+
+/** One game on the board, by its id. */
+export function PlayGame({ id, teams, decks, target, seconds, rounds, qSeconds, onEnd }: {
+  id: GameId; teams: Team[]; decks: Deck[]; target: number; seconds: number; rounds: number; qSeconds: number; onEnd: (r: Result) => void;
+}) {
+  const two = teams.slice(0, 2), d2 = decks.slice(0, 2);
+  switch (id) {
+    case "tug": return <TugOfWar teams={two} decks={d2} target={target} seconds={seconds} onEnd={onEnd} />;
+    case "arm": return <TugOfWar teams={two} decks={d2} target={target} seconds={seconds} onEnd={onEnd} skin="arm" />;
+    case "shootout": return <PenaltyShootout teams={two} decks={d2} seconds={qSeconds} onEnd={onEnd} />;
+    case "car": return <CarRace teams={two} decks={d2} target={target} seconds={seconds} onEnd={onEnd} />;
+    case "boxing": return <Boxing teams={two} decks={d2} seconds={seconds} onEnd={onEnd} />;
+    case "race": return <TeamRace teams={teams} decks={decks} target={target} seconds={seconds} onEnd={onEnd} />;
+    case "balloon": return <BalloonPop teams={teams} decks={decks} target={target} seconds={seconds} onEnd={onEnd} />;
+    case "tower": return <TowerBuild teams={teams} decks={decks} target={target} seconds={seconds} onEnd={onEnd} />;
+    case "hill": return <KingOfTheHill teams={teams} decks={decks} seconds={seconds || 120} onEnd={onEnd} />;
+    case "capture": return <SquareCapture teams={teams.slice(0, 4)} deck={decks[0]!} onEnd={onEnd} />;
+    case "territory": return <Territory teams={teams.slice(0, 4)} decks={decks} rounds={rounds} onEnd={onEnd} />;
+    case "bomb": return <BombDefuse teams={teams} decks={decks} onEnd={onEnd} />;
+    case "show": return <QuizShow teams={teams} deck={decks[0]!} rounds={rounds} seconds={qSeconds} onEnd={onEnd} />;
+    case "bet": return <BetAndAnswer teams={teams} decks={decks} rounds={rounds} onEnd={onEnd} />;
+  }
+}
+export type { GameId };
 
 const EXAMPLE = `What is 12 × 3? = 36
 Which device is used to print? | Printer | Mouse | Scanner | Speaker
@@ -75,7 +146,13 @@ export function BoardGames({ activities }: { activities: Act[] }) {
   const [lo, hi] = game.teams;
   const n = Math.min(hi, Math.max(lo, teamCount));
   const teams = s.teams.slice(0, n);
-  const needsSelfMarking = s.game !== "show";
+  const needsSelfMarking = game.rules.selfMarking !== false;
+  /** Choosing a game puts its own rules back to their defaults. */
+  const pickGame = (id: GameId) => {
+    const r = GAMES.find((g) => g.id === id)!.rules;
+    patch({ game: id, ...(r.target ? { target: r.target.def } : {}), ...(r.time ? { seconds: r.time.def } : {}),
+      ...(r.rounds ? { rounds: r.rounds.def } : {}), ...(r.qTime ? { qSeconds: r.qTime.def } : {}) });
+  };
 
   async function start() {
     setErr(null);
@@ -134,10 +211,7 @@ export function BoardGames({ activities }: { activities: Act[] }) {
         </div>
         <div className="min-h-0 flex-1" key={round}>
           {result ? <Winners teams={teams} result={result} onAgain={() => { setResult(null); setRound((r) => r + 1); }} onSettings={exit} />
-            : s.game === "tug" ? <TugOfWar teams={teams} decks={decks.slice(0, 2)} target={s.target} seconds={s.seconds} onEnd={onEnd} />
-            : s.game === "race" ? <TeamRace teams={teams} decks={decks.slice(0, n)} target={s.target} seconds={s.seconds} onEnd={onEnd} />
-            : s.game === "show" ? <QuizShow teams={teams} deck={decks[0]!} rounds={s.rounds} seconds={s.qSeconds} onEnd={onEnd} />
-            : <SquareCapture teams={teams} deck={decks[0]!} onEnd={onEnd} />}
+            : <PlayGame id={s.game} teams={teams} decks={decks.slice(0, n)} target={s.target} seconds={s.seconds} rounds={s.rounds} qSeconds={s.qSeconds} onEnd={onEnd} />}
         </div>
       </div>
     );
@@ -145,12 +219,15 @@ export function BoardGames({ activities }: { activities: Act[] }) {
 
   return (
     <div className="space-y-5">
-      <fieldset>
+      <fieldset className="space-y-4">
         <legend className="label mb-2">Game</legend>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" role="radiogroup" aria-label="Game">
-          {GAMES.map((g) => (
+        {GROUPS.map((grp) => (
+        <div key={grp}>
+        <p className="mb-2 text-sm font-semibold text-ink-700">{grp}</p>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" role="radiogroup" aria-label={grp}>
+          {GAMES.filter((g) => g.group === grp).map((g) => (
             <button key={g.id} type="button" role="radio" aria-checked={s.game === g.id}
-              onClick={() => patch({ game: g.id, target: g.id === "tug" ? 6 : 10 })}
+              onClick={() => pickGame(g.id)}
               className={cn("rounded-xl border p-4 text-left transition-colors", s.game === g.id ? "border-ink-900 bg-ink-900 text-white" : "border-ink-200 bg-white hover:border-ink-400")}>
               <span className={cn("grid h-9 w-9 place-items-center rounded-lg", s.game === g.id ? "bg-accent-500 text-accent-ink" : "bg-ink-100 text-ink-800")}>{g.icon({ className: "h-5 w-5" })}</span>
               <span className="mt-3 block font-display font-bold">{g.name}</span>
@@ -159,6 +236,8 @@ export function BoardGames({ activities }: { activities: Act[] }) {
             </button>
           ))}
         </div>
+        </div>
+        ))}
       </fieldset>
 
       <Card title="Teams">
@@ -228,26 +307,32 @@ export function BoardGames({ activities }: { activities: Act[] }) {
 
       <Card title="Rules">
         <div className="grid gap-4 sm:grid-cols-3">
-          {(s.game === "tug" || s.game === "race") && <>
-            <Field label={s.game === "tug" ? "Pulls to win" : "Steps to the finish"}>
+          {game.rules.target && (
+            <Field label={game.rules.target.label}>
               <Select value={s.target} onChange={(e) => patch({ target: Number(e.target.value) })}>
-                {(s.game === "tug" ? [3, 4, 5, 6, 8, 10] : [5, 8, 10, 12, 15, 20]).map((k) => <option key={k} value={k}>{k}</option>)}
+                {game.rules.target.options.map((k) => <option key={k} value={k}>{k}</option>)}
               </Select>
             </Field>
-            <Field label="Time limit" hint="When time runs out, the team ahead wins.">
+          )}
+          {game.rules.time && (
+            <Field label="Time limit" hint={game.rules.time.required ? "The game lasts this long; most points wins." : "When time runs out, the team ahead wins."}>
               <Select value={s.seconds} onChange={(e) => patch({ seconds: Number(e.target.value) })}>
-                <option value={0}>No time limit</option>
+                {!game.rules.time.required && <option value={0}>No time limit</option>}
                 {[60, 90, 120, 180, 300].map((k) => <option key={k} value={k}>{k >= 120 ? `${k / 60} minutes` : `${k} seconds`}</option>)}
               </Select>
             </Field>
-          </>}
-          {s.game === "show" && <>
-            <Field label="Questions"><Select value={s.rounds} onChange={(e) => patch({ rounds: Number(e.target.value) })}>{[5, 10, 15, 20, 30].map((k) => <option key={k} value={k}>{k}</option>)}</Select></Field>
-            <Field label="Time per question"><Select value={s.qSeconds} onChange={(e) => patch({ qSeconds: Number(e.target.value) })}>
+          )}
+          {game.rules.rounds && (
+            <Field label={game.rules.rounds.label}><Select value={s.rounds} onChange={(e) => patch({ rounds: Number(e.target.value) })}>{game.rules.rounds.options.map((k) => <option key={k} value={k}>{k}</option>)}</Select></Field>
+          )}
+          {game.rules.qTime && (
+            <Field label={game.rules.qTime.label}><Select value={s.qSeconds} onChange={(e) => patch({ qSeconds: Number(e.target.value) })}>
               <option value={0}>No timer</option>{[10, 15, 20, 30, 45, 60].map((k) => <option key={k} value={k}>{k} seconds</option>)}
             </Select></Field>
-          </>}
+          )}
           {s.game === "capture" && <p className="text-sm text-ink-600 sm:col-span-3">{n === 2 ? "A 3 × 3 board: three in a row wins." : "A 4 × 4 board: four in a row wins, or the most squares when the board is full."}</p>}
+          {s.game === "bomb" && <p className="text-sm text-ink-600 sm:col-span-3">The fuse is hidden and different every time (20 to 45 seconds). The last team still in wins.</p>}
+          {!needsSelfMarking && <p className="text-sm text-ink-600 sm:col-span-3">You mark the answers in this game, so typed questions with word answers work too.</p>}
         </div>
       </Card>
 
