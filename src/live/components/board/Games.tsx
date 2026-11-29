@@ -5,6 +5,8 @@ import { cn } from "@/live/lib/utils";
 import { getSound } from "@/live/lib/sound";
 import { AnswerPad } from "./AnswerPad";
 import type { BoardQ, Deck, Team } from "./questions";
+import { Stage3D } from "./three/Stage3D";
+import type { TugState } from "./three/scenes";
 
 /** The result of a game: the winning teams (more than one is a tie; none is a draw). */
 export type Result = { winners: number[]; scores?: number[]; note?: string };
@@ -56,11 +58,13 @@ export function useTeamQuestions(decks: Deck[]) {
 }
 
 /** Ends a game once, with a fanfare and a short pause so the last move is seen. */
-export function useFinish(onEnd: (r: Result) => void) {
+export function useFinish(onEnd: (r: Result) => void, delay = 900) {
   const ended = useRef(false);
-  const [over, setOver] = useState(false);
-  const finish = (r: Result) => { if (ended.current) return; ended.current = true; setOver(true); getSound().effect("fanfare"); window.setTimeout(() => onEnd(r), 900); };
-  return { over, finish };
+  const [won, setWon] = useState<Result | null>(null);
+  const finish = (r: Result) => { if (ended.current) return; ended.current = true; setWon(r); getSound().effect("fanfare"); window.setTimeout(() => onEnd(r), delay); };
+  /** The single winner for a 3D scene: undefined while playing, null for a draw or a shared win. */
+  const winner = won ? (won.winners.length === 1 ? won.winners[0]! : null) : undefined;
+  return { over: won !== null, finish, winner };
 }
 
 /** The teams with the highest score (none when nobody scored). */
@@ -109,10 +113,16 @@ export function TugOfWar({ teams, decks, target, seconds, onEnd, skin = "rope" }
   const [pos, setPos] = useState(0); // below 0: the rope is on team 1's side
   const [pulls, setPulls] = useState([0, 0]);
   const [over, setOver] = useState(false);
+  const [winner, setWinner] = useState<number | null | undefined>(undefined);
+  const [pull, setPull] = useState<{ team: number; at: number } | null>(null);
   const { qs, flash, answer } = useTeamQuestions(decks);
   const posRef = useRef(0);
   const ended = useRef(false);
-  const finish = (r: Result) => { if (ended.current) return; ended.current = true; setOver(true); getSound().effect("fanfare"); window.setTimeout(() => onEnd(r), 900); };
+  const finish = (r: Result) => {
+    if (ended.current) return;
+    ended.current = true; setOver(true); setWinner(r.winners.length === 1 ? r.winners[0]! : null);
+    getSound().effect("fanfare"); window.setTimeout(() => onEnd(r), skin === "rope" ? 1900 : 900);
+  };
   const left = useCountdown(seconds, !over, () => {
     const p = posRef.current;
     finish({ winners: p < 0 ? [0] : p > 0 ? [1] : [], note: "Time up" });
@@ -122,6 +132,7 @@ export function TugOfWar({ teams, decks, target, seconds, onEnd, skin = "rope" }
     if (over) return;
     answer(i, right);
     if (!right) return;
+    setPull({ team: i, at: Date.now() });
     setPulls((p) => p.map((x, j) => (j === i ? x + 1 : x)));
     const next = posRef.current + (i === 0 ? -1 : 1);
     posRef.current = next;
@@ -139,7 +150,10 @@ export function TugOfWar({ teams, decks, target, seconds, onEnd, skin = "rope" }
           {seconds > 0 && <span className={cn("rounded-xl bg-white px-4 py-1 tabular-nums shadow-sm", left <= 10 && "text-rose-700")}>{clock(left)}</span>}
           <span style={{ color: teams[1]!.color }}>{pulls[1]}</span>
         </div>
-        {skin === "arm" ? <ArmWrestle teams={teams} pos={pos} target={target} /> : <svg viewBox="0 0 600 260" className="mt-2 w-full" role="img" aria-label={`Rope ${pos === 0 ? "in the middle" : `${Math.abs(pos)} step${Math.abs(pos) === 1 ? "" : "s"} towards ${pos < 0 ? teams[0]!.name : teams[1]!.name}`}`}>
+        {skin === "arm" ? <ArmWrestle teams={teams} pos={pos} target={target} /> : <Stage3D scene="tug" className="mt-2 min-h-[220px] flex-1"
+          label={`Rope ${pos === 0 ? "in the middle" : `${Math.abs(pos)} step${Math.abs(pos) === 1 ? "" : "s"} towards ${pos < 0 ? teams[0]!.name : teams[1]!.name}`}`}
+          state={{ pos, target, colors: teams.map((t) => t.color), pull, winner } satisfies TugState}
+          fallback={<svg viewBox="0 0 600 260" className="mt-2 w-full" role="img" aria-label={`Rope ${pos === 0 ? "in the middle" : `${Math.abs(pos)} step${Math.abs(pos) === 1 ? "" : "s"} towards ${pos < 0 ? teams[0]!.name : teams[1]!.name}`}`}>
           <rect x={0} y={214} width={600} height={46} fill="#86efac" />
           <line x1={300} y1={40} x2={300} y2={240} stroke="#0f172a" strokeWidth={2} strokeDasharray="6 6" />
           <line x1={300 - 190} y1={190} x2={300 - 190} y2={240} stroke={teams[0]!.color} strokeWidth={5} />
@@ -152,7 +166,7 @@ export function TugOfWar({ teams, decks, target, seconds, onEnd, skin = "rope" }
             <Puller x={410} color={teams[1]!.color} dir={1} />
             <Puller x={480} color={teams[1]!.color} dir={1} />
           </g>
-        </svg>}
+        </svg>} />}
         <p className="mt-2 text-center text-sm font-medium text-ink-600">{skin === "arm"
           ? `Every right answer pushes the arms your way. Pin the other team's arm to the table (${target} pushes) to win.`
           : `Every right answer pulls the rope one step. Pull the red marker past your line (${target} steps) to win.`}</p>

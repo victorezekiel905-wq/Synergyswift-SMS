@@ -1,0 +1,304 @@
+import * as THREE from "three";
+
+/**
+ * The building blocks of the 3D board games: the stage (renderer, camera, light),
+ * a jointed person who is posed by joint angles and eases between poses, and
+ * small helpers for textures, crowds and trees. Plain three.js, no models to load.
+ */
+
+export const damp = (cur: number, target: number, rate: number, dt: number) => cur + (target - cur) * (1 - Math.exp(-rate * dt));
+export const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x);
+/** 0 → 1 smoothly over [a, b] seconds. */
+export const phase = (t: number, a: number, b: number) => { const x = clamp01((t - a) / (b - a)); return x * x * (3 - 2 * x); };
+export const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
+
+export const mat = (color: THREE.ColorRepresentation, o: THREE.MeshStandardMaterialParameters = {}) =>
+  new THREE.MeshStandardMaterial({ color, roughness: 0.78, metalness: 0, ...o });
+
+export function shadowed<T extends THREE.Object3D>(o: T, cast = true, receive = false): T {
+  o.traverse((c) => { if ((c as THREE.Mesh).isMesh) { c.castShadow = cast; c.receiveShadow = receive; } });
+  return o;
+}
+
+/** A canvas drawn once and used as a texture. */
+export function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void, repeat?: [number, number]) {
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  draw(c.getContext("2d")!);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat[0], repeat[1]); }
+  return t;
+}
+
+export const skyTexture = (top: string, bottom: string) => canvasTexture(4, 256, (g) => {
+  const gr = g.createLinearGradient(0, 0, 0, 256); gr.addColorStop(0, top); gr.addColorStop(1, bottom);
+  g.fillStyle = gr; g.fillRect(0, 0, 4, 256);
+});
+
+/** Mown grass: stripes of two greens with a little noise. */
+export const grassTexture = (stripes: number, a = "#4c9a3c", b = "#57a845") => canvasTexture(512, 512, (g) => {
+  for (let i = 0; i < stripes; i++) { g.fillStyle = i % 2 ? a : b; g.fillRect(0, (i * 512) / stripes, 512, 512 / stripes + 1); }
+  for (let i = 0; i < 2500; i++) { g.fillStyle = `rgba(${Math.random() < 0.5 ? "0,40,0" : "255,255,200"},${Math.random() * 0.08})`; g.fillRect(Math.random() * 512, Math.random() * 512, 2, 3); }
+});
+
+export const checkerTexture = (cols: number, rows: number) => canvasTexture(cols * 16, rows * 16, (g) => {
+  for (let x = 0; x < cols; x++) for (let y = 0; y < rows; y++) { g.fillStyle = (x + y) % 2 ? "#111" : "#fff"; g.fillRect(x * 16, y * 16, 16, 16); }
+});
+
+// ---------------------------------------------------------------- the stage
+
+export type Stage = {
+  renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; sun: THREE.DirectionalLight;
+  hemi: THREE.HemisphereLight; dispose: () => void;
+};
+
+export function makeStage(host: HTMLElement, fov = 40): Stage {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.domElement.style.display = "block";
+  renderer.domElement.style.width = "100%";
+  renderer.domElement.style.height = "100%";
+  host.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(fov, 16 / 9, 0.1, 400);
+  const hemi = new THREE.HemisphereLight("#dceeff", "#4d6b35", 1.15);
+  scene.add(hemi);
+  const sun = new THREE.DirectionalLight("#fff4e0", 2.4);
+  sun.position.set(8, 14, 9);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.bias = -0.0005;
+  sun.shadow.normalBias = 0.02;
+  const s = sun.shadow.camera; s.left = -14; s.right = 14; s.top = 14; s.bottom = -14; s.near = 1; s.far = 60;
+  scene.add(sun, sun.target);
+
+  const size = () => {
+    const w = Math.max(1, host.clientWidth), h = Math.max(1, host.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h; camera.updateProjectionMatrix();
+  };
+  size();
+  const ro = new ResizeObserver(size); ro.observe(host);
+
+  const dispose = () => {
+    ro.disconnect();
+    scene.traverse((o) => {
+      const m = o as THREE.Mesh;
+      m.geometry?.dispose();
+      const ms = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
+      for (const x of ms) { (x as THREE.MeshStandardMaterial).map?.dispose(); x.dispose(); }
+    });
+    (scene.background as THREE.Texture | null)?.dispose?.();
+    renderer.dispose();
+    renderer.forceContextLoss();
+    renderer.domElement.remove();
+  };
+  return { renderer, scene, camera, sun, hemi, dispose };
+}
+
+// ---------------------------------------------------------------- a person
+
+export type Pose = {
+  lean: number; side: number; twist: number; head: number;
+  shLx: number; shLz: number; elL: number; shRx: number; shRz: number; elR: number;
+  hipL: number; knL: number; hipR: number; knR: number; drop: number;
+};
+const KEYS: (keyof Pose)[] = ["lean", "side", "twist", "head", "shLx", "shLz", "elL", "shRx", "shRz", "elR", "hipL", "knL", "hipR", "knR", "drop"];
+const zero = (): Pose => ({ lean: 0, side: 0, twist: 0, head: 0, shLx: 0, shLz: 0.08, elL: -0.15, shRx: 0, shRz: -0.08, elR: -0.15, hipL: 0, knL: 0.05, hipR: 0, knR: 0.05, drop: 0 });
+
+const SKINS = ["#7a4a2a", "#8d5a34", "#5e3820", "#a16a3e", "#6b4026"];
+
+const capsule = (r: number, len: number, m: THREE.Material, y: number) => {
+  const mesh = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 4, 10), m);
+  mesh.position.y = y;
+  return mesh;
+};
+
+/**
+ * A person about 1.8 m tall, standing at the origin and facing +z. Angles follow
+ * three.js: a negative x rotation swings a limb forwards, a positive lean tips the
+ * body forwards, a positive knee bends the shin back. `tilt` is for falling over.
+ */
+export class Person {
+  root = new THREE.Group();
+  tilt = new THREE.Group();
+  hips = new THREE.Group(); torso = new THREE.Group(); head = new THREE.Group();
+  shL = new THREE.Group(); elL = new THREE.Group(); shR = new THREE.Group(); elR = new THREE.Group();
+  hipL = new THREE.Group(); knL = new THREE.Group(); hipR = new THREE.Group(); knR = new THREE.Group();
+  handL: THREE.Object3D; handR: THREE.Object3D;
+  shirt: THREE.MeshStandardMaterial; shorts: THREE.MeshStandardMaterial; gloves: THREE.MeshStandardMaterial | null = null;
+  cur: Pose = zero(); target: Pose = zero();
+
+  constructor(o: { shirt: string; shorts?: string; skin?: string; bare?: boolean; gloves?: string; socks?: string; hair?: string }) {
+    const skin = mat(o.skin ?? SKINS[Math.floor(Math.random() * SKINS.length)]!, { roughness: 0.6 });
+    this.shirt = mat(o.shirt, { roughness: 0.7 });
+    this.shorts = mat(o.shorts ?? "#1f2937");
+    const top = o.bare ? skin : this.shirt;
+    const sock = mat(o.socks ?? "#f1f5f9"), shoe = mat("#111827", { roughness: 0.5 }), hair = mat(o.hair ?? "#16110d", { roughness: 0.9 });
+
+    this.root.add(this.tilt);
+    this.tilt.add(this.hips);
+    this.hips.position.y = 0.92;
+    const pelvis = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.1, 4, 10), this.shorts);
+    pelvis.scale.set(1.15, 1, 0.8); pelvis.position.y = -0.02;
+    this.hips.add(pelvis, this.torso);
+
+    const chest = capsule(0.19, 0.3, top, 0.33); chest.scale.set(1.12, 1, 0.72);
+    const neck = capsule(0.055, 0.06, skin, 0.6);
+    this.head.position.y = 0.66;
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.115, 20, 16), skin); skull.position.y = 0.1; skull.scale.set(0.95, 1.08, 1);
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.118, 20, 10, 0, Math.PI * 2, 0, Math.PI * 0.45), hair); cap.position.y = 0.115; cap.rotation.x = -0.25;
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), skin); nose.position.set(0, 0.09, 0.11);
+    const eyeM = mat("#0b0b0b");
+    const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 6), eyeM); eyeL.position.set(0.04, 0.12, 0.1);
+    const eyeR = eyeL.clone(); eyeR.position.x = -0.04;
+    this.head.add(skull, cap, nose, eyeL, eyeR);
+    this.torso.add(chest, neck, this.head);
+
+    const arm = (sh: THREE.Group, el: THREE.Group, x: number) => {
+      sh.position.set(x, 0.53, 0);
+      const sleeve = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 10), top); sleeve.scale.set(1, 1.1, 1);
+      sh.add(sleeve, capsule(0.052, 0.2, o.bare ? skin : this.shirt, -0.14), el);
+      el.position.y = -0.29;
+      el.add(capsule(0.046, 0.19, skin, -0.13));
+      let hand: THREE.Mesh;
+      if (o.gloves) { this.gloves ??= mat(o.gloves, { roughness: 0.35 }); hand = new THREE.Mesh(new THREE.SphereGeometry(0.1, 16, 12), this.gloves); hand.scale.set(0.9, 1, 1.15); hand.position.y = -0.3; }
+      else { hand = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), skin); hand.position.y = -0.28; }
+      el.add(hand);
+      return hand;
+    };
+    this.handL = arm(this.shL, this.elL, 0.25);
+    this.handR = arm(this.shR, this.elR, -0.25);
+    this.torso.add(this.shL, this.shR);
+
+    const leg = (hip: THREE.Group, kn: THREE.Group, x: number) => {
+      hip.position.set(x, -0.04, 0);
+      hip.add(capsule(0.078, 0.28, o.bare ? this.shorts : skin, -0.2), kn);
+      const short = capsule(0.088, 0.1, this.shorts, -0.08); hip.add(short);
+      kn.position.y = -0.43;
+      kn.add(capsule(0.062, 0.28, o.socks ? sock : skin, -0.2));
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.25), shoe); foot.position.set(0, -0.43, 0.05);
+      kn.add(foot);
+    };
+    leg(this.hipL, this.knL, 0.1);
+    leg(this.hipR, this.knR, -0.1);
+    this.hips.add(this.hipL, this.hipR);
+    shadowed(this.root);
+    this.apply();
+  }
+
+  /** The pose to move towards; joints not named go back to standing. */
+  pose(p: Partial<Pose>) { this.target = { ...zero(), ...p }; return this; }
+  /** Jump straight to the target pose. */
+  snap() { this.cur = { ...this.target }; this.apply(); }
+
+  update(dt: number, rate = 12) {
+    for (const k of KEYS) this.cur[k] = damp(this.cur[k], this.target[k], rate, dt);
+    this.apply();
+  }
+
+  private apply() {
+    const c = this.cur;
+    this.hips.position.y = 0.92 - c.drop;
+    this.torso.rotation.set(c.lean, c.twist, c.side);
+    this.head.rotation.x = c.head;
+    this.shL.rotation.set(c.shLx, 0, c.shLz); this.elL.rotation.x = c.elL;
+    this.shR.rotation.set(c.shRx, 0, c.shRz); this.elR.rotation.x = c.elR;
+    this.hipL.rotation.x = c.hipL; this.knL.rotation.x = c.knL;
+    this.hipR.rotation.x = c.hipR; this.knR.rotation.x = c.knR;
+  }
+}
+
+/** Running, at a phase that grows with the distance covered; amt 0 to 1. */
+export function runPose(p: number, amt: number, extra: Partial<Pose> = {}): Partial<Pose> {
+  const s = Math.sin(p);
+  return {
+    lean: 0.18 * amt, head: -0.1 * amt,
+    hipL: -s * 0.85 * amt, knL: (0.25 + 1.1 * Math.max(0, s)) * amt,
+    hipR: s * 0.85 * amt, knR: (0.25 + 1.1 * Math.max(0, -s)) * amt,
+    shLx: s * 0.8 * amt, elL: -1.3 * amt, shRx: -s * 0.8 * amt, elR: -1.3 * amt,
+    shLz: 0.1, shRz: -0.1, drop: 0.05 * amt, ...extra
+  };
+}
+
+/** Both arms in the air. */
+export const cheerPose = (t: number): Partial<Pose> => ({
+  shLx: -2.9 + Math.sin(t * 9) * 0.15, shLz: 0.35, elL: -0.25, shRx: -2.9 - Math.sin(t * 9) * 0.15, shRz: -0.35, elR: -0.25, head: -0.25
+});
+
+// ---------------------------------------------------------------- scenery
+
+/** Low trees: one instanced mesh for the leaves, one for the trunks. */
+export function forest(spots: [number, number, number][]) {
+  const g = new THREE.Group();
+  const leaves = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 2.4, 8), mat("#2f6b2a"), spots.length);
+  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.14, 0.2, 1, 6), mat("#5b3a1e"), spots.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), s = new THREE.Vector3();
+  spots.forEach(([x, z, k], i) => {
+    leaves.setMatrixAt(i, m.compose(v.set(x, 1 * k + 1.2 * k, z), q, s.set(k, k, k)));
+    trunks.setMatrixAt(i, m.compose(v.set(x, 0.5 * k, z), q, s.set(k, k, k)));
+    leaves.setColorAt(i, new THREE.Color().setHSL(0.28 + Math.random() * 0.06, 0.45, 0.22 + Math.random() * 0.1));
+  });
+  leaves.castShadow = true; trunks.castShadow = true;
+  g.add(leaves, trunks);
+  return g;
+}
+
+/** Rows of spectators as coloured blocks, rising away from the action. */
+export function crowd(o: { x0: number; x1: number; z: number; rows: number; dir: 1 | -1; y0?: number; spacing?: number; seed?: number }) {
+  const sp = o.spacing ?? 0.55;
+  const cols = Math.floor((o.x1 - o.x0) / sp);
+  const n = cols * o.rows;
+  const g = new THREE.Group();
+  const stand = new THREE.Mesh(new THREE.BoxGeometry(o.x1 - o.x0 + 1, 0.4, o.rows * 0.8 + 0.6), mat("#475569"));
+  const bodies = new THREE.InstancedMesh(new THREE.BoxGeometry(0.36, 0.55, 0.3), mat("#ffffff"), n);
+  const heads = new THREE.InstancedMesh(new THREE.SphereGeometry(0.12, 8, 6), mat("#7a4a2a"), n);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
+  const shirts = ["#ef4444", "#f59e0b", "#10b981", "#3b82f6", "#a855f7", "#f8fafc", "#1e293b", "#eab308", "#ec4899", "#14b8a6"];
+  let i = 0;
+  for (let r = 0; r < o.rows; r++) {
+    const steps = new THREE.Mesh(new THREE.BoxGeometry(o.x1 - o.x0 + 1, 0.45 * (r + 1), 0.8), mat(r % 2 ? "#64748b" : "#94a3b8"));
+    steps.position.set((o.x0 + o.x1) / 2, (o.y0 ?? 0) + 0.225 * (r + 1), o.z + o.dir * r * 0.8);
+    steps.receiveShadow = true;
+    g.add(steps);
+    for (let c = 0; c < cols; c++, i++) {
+      const x = o.x0 + c * sp + (Math.random() - 0.5) * 0.12, y = (o.y0 ?? 0) + 0.45 * (r + 1) + 0.3, z = o.z + o.dir * r * 0.8;
+      bodies.setMatrixAt(i, m.compose(v.set(x, y, z), q, one));
+      bodies.setColorAt(i, new THREE.Color(shirts[Math.floor(Math.random() * shirts.length)]!));
+      heads.setMatrixAt(i, m.compose(v.set(x, y + 0.42, z), q, one));
+      heads.setColorAt(i, new THREE.Color(["#7a4a2a", "#5e3820", "#8d5a34", "#a16a3e"][Math.floor(Math.random() * 4)]!));
+    }
+  }
+  stand.position.set((o.x0 + o.x1) / 2, (o.y0 ?? 0) - 0.2, o.z + o.dir * (o.rows - 1) * 0.4);
+  g.add(stand, bodies, heads);
+  return { group: g, bodies, heads, n, base: { x0: o.x0, sp, cols, rows: o.rows, z: o.z, dir: o.dir, y0: o.y0 ?? 0 } };
+}
+
+/** The crowd bobbing up and down; louder (higher) when `excite` is near 1. */
+export function bounceCrowd(c: ReturnType<typeof crowd>, t: number, excite: number) {
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
+  const { x0, sp, cols, rows, z, dir, y0 } = c.base;
+  let i = 0;
+  for (let r = 0; r < rows; r++) for (let k = 0; k < cols; k++, i++) {
+    const jump = Math.max(0, Math.sin(t * (6 + (i % 5)) + i * 1.7)) * (0.04 + 0.22 * excite);
+    const x = x0 + k * sp, y = y0 + 0.45 * (r + 1) + 0.3 + jump, zz = z + dir * r * 0.8;
+    c.bodies.setMatrixAt(i, m.compose(v.set(x, y, zz), q, one));
+    c.heads.setMatrixAt(i, m.compose(v.set(x, y + 0.42, zz), q, one));
+  }
+  c.bodies.instanceMatrix.needsUpdate = true;
+  c.heads.instanceMatrix.needsUpdate = true;
+}
+
+/** A white line painted on the ground. */
+export function paint(w: number, d: number, x: number, z: number, color = "#f8fafc") {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat(color, { roughness: 0.9 }));
+  m.rotation.x = -Math.PI / 2; m.position.set(x, 0.012, z); m.receiveShadow = true;
+  return m;
+}

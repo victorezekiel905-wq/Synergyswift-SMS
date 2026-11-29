@@ -7,6 +7,8 @@ import { AnswerPad } from "./AnswerPad";
 import { clock, leaders, useCountdown, useFinish, useTeamQuestions, type Result } from "./Games";
 import { carStep, clampBet, fuseSeconds, MAP, maxBet, nextIn, punch, regionMove, settleBet, shootout, startMap, towerStep, type Kick, type Tower } from "./rules";
 import type { BoardQ, Deck, Team } from "./questions";
+import { Stage3D } from "./three/Stage3D";
+import type { BoxState, CarState, Kick as Shot, ShootState } from "./three/scenes";
 
 type Flash = "right" | "wrong" | null;
 type Props = { teams: Team[]; decks: Deck[]; onEnd: (r: Result) => void };
@@ -20,14 +22,22 @@ function Clock({ left, seconds, dark }: { left: number; seconds: number; dark?: 
 }
 
 /** Two pads either side of the action in the middle. */
-function Versus({ teams, qs, flash, over, onAnswer, children, locked }: {
+function Versus({ teams, qs, flash, over, onAnswer, children, locked, resting }: {
   teams: Team[]; qs: BoardQ[]; flash: Flash[]; over: boolean; onAnswer: (i: number, r: boolean) => void; children: React.ReactNode; locked?: boolean[];
+  /** A team with nothing to answer this turn, and what it is doing instead. */
+  resting?: { team: number; text: string } | null;
 }) {
+  const pad = (i: number) => resting?.team === i
+    ? <div className="flex min-h-0 flex-col items-center justify-center rounded-2xl border-4 border-dashed p-6 text-center" style={{ borderColor: teams[i]!.color }}>
+        <p className="font-display text-3xl font-bold" style={{ color: teams[i]!.color }}>{teams[i]!.name}</p>
+        <p className="mt-2 text-lg font-medium text-ink-600">{resting.text}</p>
+      </div>
+    : <AnswerPad team={teams[i]!} q={qs[i]!} flash={flash[i]} disabled={over || locked?.[i]} onAnswer={(r) => onAnswer(i, r)} />;
   return (
     <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_minmax(0,1fr)] gap-4">
-      <AnswerPad team={teams[0]!} q={qs[0]!} flash={flash[0]} disabled={over || locked?.[0]} onAnswer={(r) => onAnswer(0, r)} />
+      {pad(0)}
       <div className="flex min-h-0 flex-col items-center justify-center gap-3 rounded-2xl bg-gradient-to-b from-sky-100 to-emerald-50 p-4">{children}</div>
-      <AnswerPad team={teams[1]!} q={qs[1]!} flash={flash[1]} disabled={over || locked?.[1]} onAnswer={(r) => onAnswer(1, r)} />
+      {pad(1)}
     </div>
   );
 }
@@ -49,7 +59,7 @@ function Car({ color }: { color: string }) {
 
 export function CarRace({ teams, decks, onEnd, target, seconds }: Props & { target: number; seconds: number }) {
   const { qs, flash, answer } = useTeamQuestions(decks);
-  const { over, finish } = useFinish(onEnd);
+  const { over, finish, winner } = useFinish(onEnd, 2200);
   const [pos, setPos] = useState([0, 0]);
   const [boost, setBoost] = useState<(number | null)[]>([null, null]);
   const posRef = useRef([0, 0]), streak = useRef([0, 0]);
@@ -67,8 +77,14 @@ export function CarRace({ teams, decks, onEnd, target, seconds }: Props & { targ
   };
   return (
     <Versus teams={teams} qs={qs} flash={flash} over={over} onAnswer={onAnswer}>
-      <Clock left={left} seconds={seconds} />
-      <div className="w-full space-y-3 rounded-2xl bg-slate-700 p-3">
+      <div className="flex w-full items-center justify-between font-display text-lg font-bold">
+        <span style={{ color: teams[0]!.color }}>{teams[0]!.name} {pos[0]}/{target}</span>
+        <Clock left={left} seconds={seconds} />
+        <span style={{ color: teams[1]!.color }}>{teams[1]!.name} {pos[1]}/{target}</span>
+      </div>
+      <Stage3D scene="car" className="min-h-[220px] flex-1" label={`${teams[0]!.name} ${pos[0]} of ${target}, ${teams[1]!.name} ${pos[1]} of ${target}`}
+        state={{ pos, target, colors: teams.map((t) => t.color), boost, winner } satisfies CarState}
+        fallback={<div className="w-full space-y-3 rounded-2xl bg-slate-700 p-3">
         {teams.map((t, i) => (
           <div key={i} className="relative h-16 rounded-xl border-y-4 border-dashed border-white/40 bg-slate-600">
             <div className="absolute inset-y-0 right-2 w-3 bg-[repeating-linear-gradient(0deg,#fff_0_8px,#0f172a_8px_16px)]" aria-hidden />
@@ -79,7 +95,7 @@ export function CarRace({ teams, decks, onEnd, target, seconds }: Props & { targ
             <span className="absolute left-2 top-1 text-xs font-bold text-white/80">{t.name}: {pos[i]}/{target}</span>
           </div>
         ))}
-      </div>
+      </div>} />
       <Note>Every right answer moves your car. Three right in a row is a boost worth double. First across the line wins.</Note>
     </Versus>
   );
@@ -104,7 +120,7 @@ function Boxer({ color, flip, hit }: { color: string; flip?: boolean; hit?: bool
 
 export function Boxing({ teams, decks, onEnd, seconds }: Props & { seconds: number }) {
   const { qs, flash, answer, secondsOn } = useTeamQuestions(decks);
-  const { over, finish } = useFinish(onEnd);
+  const { over, finish } = useFinish(onEnd, 2400);
   const [health, setHealth] = useState([100, 100]);
   const [hit, setHit] = useState<{ on: number; dmg: number; at: number } | null>(null);
   const hp = useRef([100, 100]), streak = useRef([0, 0]);
@@ -136,10 +152,14 @@ export function Boxing({ teams, decks, onEnd, seconds }: Props & { seconds: numb
         ))}
         <span className="order-2"><Clock left={left} seconds={seconds} /></span>
       </div>
-      <div className="relative flex items-end justify-center gap-2 rounded-2xl bg-[radial-gradient(circle_at_50%_80%,#fde68a,#fbbf24_70%)] px-8 pt-4">
-        <Boxer color={teams[0]!.color} hit={hit?.on === 0 && Date.now() - hit.at < 600} key={`a${hit?.on === 0 ? hit.at : 0}`} />
-        <Boxer color={teams[1]!.color} flip hit={hit?.on === 1 && Date.now() - hit.at < 600} key={`b${hit?.on === 1 ? hit.at : 0}`} />
-        {hit && <span key={hit.at} className={cn("absolute top-6 animate-fade-in font-display text-4xl font-black text-rose-600 drop-shadow", hit.on === 0 ? "left-10" : "right-10")}>-{hit.dmg}</span>}
+      <div className="relative w-full min-h-[220px] flex-1">
+        <Stage3D scene="boxing" className="h-full" label={`${teams[0]!.name} ${health[0]} health, ${teams[1]!.name} ${health[1]} health`}
+          state={{ colors: teams.map((t) => t.color), health, hit, ko: over && health.some((h) => h <= 0) ? health.findIndex((h) => h <= 0) : null } satisfies BoxState}
+          fallback={<div className="relative flex items-end justify-center gap-2 rounded-2xl bg-[radial-gradient(circle_at_50%_80%,#fde68a,#fbbf24_70%)] px-8 pt-4">
+            <Boxer color={teams[0]!.color} hit={hit?.on === 0 && Date.now() - hit.at < 600} key={`a${hit?.on === 0 ? hit.at : 0}`} />
+            <Boxer color={teams[1]!.color} flip hit={hit?.on === 1 && Date.now() - hit.at < 600} key={`b${hit?.on === 1 ? hit.at : 0}`} />
+          </div>} />
+        {hit && <span key={hit.at} className={cn("pointer-events-none absolute top-10 z-10 animate-fade-in font-display text-5xl font-black text-rose-600 drop-shadow-[0_2px_2px_rgba(255,255,255,.8)]", hit.on === 0 ? "left-8" : "right-8")}>-{hit.dmg}</span>}
       </div>
       <Note>A right answer lands a punch (10). Within 5 seconds: +5. Every third in a row: a combo, +10. Knock the other team out to win.</Note>
     </Versus>
@@ -151,39 +171,41 @@ export function Boxing({ teams, decks, onEnd, seconds }: Props & { seconds: numb
 export function PenaltyShootout({ teams, decks, onEnd, seconds }: Props & { seconds: number }) {
   const { over, finish } = useFinish(onEnd);
   const [kicks, setKicks] = useState<Kick[]>([]);
-  const [q, setQ] = useState<BoardQ[]>(() => { const x = decks[0]!.next(); return [{ ...x }, { ...x }]; });
-  const [locked, setLocked] = useState([false, false]);
-  const [flash, setFlash] = useState<Flash[]>([null, null]);
-  const [banner, setBanner] = useState<{ text: string; good: boolean } | null>(null);
-  const settled = useRef(false);
   const st = shootout(kicks);
   const kicker = st.next, keeper = (1 - kicker) as 0 | 1;
+  // Only the shooting team answers: right scores, wrong (or too slow) and the keeper saves it.
+  const [q, setQ] = useState<BoardQ>(() => decks[0]!.next());
+  const [flash, setFlash] = useState<Flash>(null);
+  const [shot, setShot] = useState<Shot | null>(null);
+  const [banner, setBanner] = useState<{ text: string; good: boolean } | null>(null);
+  const settled = useRef(false);
   const settle = (goal: boolean, text: string) => {
     if (settled.current) return;
     settled.current = true;
-    getSound().effect(goal ? "fanfare" : "reveal");
-    setBanner({ text, good: goal });
+    getSound().effect(goal ? "correct" : "wrong");
+    setFlash(goal ? "right" : "wrong");
+    setShot({ at: Date.now(), goal, dir: Math.random() < 0.5 ? -1 : 1, height: Math.random() });
+    // The banner comes as the ball reaches the goal.
+    window.setTimeout(() => { getSound().effect(goal ? "fanfare" : "reveal"); setBanner({ text, good: goal }); }, 1250);
     const next = [...kicks, { team: kicker, goal }];
     window.setTimeout(() => {
-      setKicks(next); setBanner(null); setLocked([false, false]); setFlash([null, null]);
+      setKicks(next); setBanner(null); setShot(null); setFlash(null);
       const s = shootout(next);
       if (s.over) { finish({ winners: [s.winner!], scores: s.score, note: s.suddenDeath ? "Sudden death" : `${s.score[0]} – ${s.score[1]}` }); return; }
-      const x = decks[0]!.next(); setQ([{ ...x }, { ...x }]); settled.current = false;
-    }, 1800);
+      setQ(decks[s.next]!.next()); settled.current = false;
+    }, 3000);
   };
-  const left = useCountdown(seconds, !over && !banner, () => settle(false, "Missed: out of time"), kicks.length);
+  const left = useCountdown(seconds, !over && !shot, () => settle(false, "Too slow: SAVED!"), kicks.length);
   const onAnswer = (i: number, right: boolean) => {
-    if (over || banner || settled.current) return;
-    if (right) { setFlash((f) => f.map((x, j) => (j === i ? "right" : x))); settle(i === kicker, i === kicker ? "GOAL!" : "SAVED!"); return; }
-    getSound().effect("wrong");
-    const nowLocked = locked.map((x, j) => (j === i ? true : x));
-    setLocked(nowLocked);
-    setFlash((f) => f.map((x, j) => (j === i ? "wrong" : x)));
-    if (nowLocked.every(Boolean)) settle(false, "Missed!");
+    if (over || shot || settled.current || i !== kicker) return;
+    settle(right, right ? "GOAL!" : "SAVED!");
   };
   const dots = (t: 0 | 1) => kicks.filter((k) => k.team === t);
+  const qs = [q, q];
+  const flashes: Flash[] = kicker === 0 ? [flash, null] : [null, flash];
   return (
-    <Versus teams={teams} qs={q} flash={flash} over={over} onAnswer={onAnswer} locked={locked.map((l) => l || Boolean(banner))}>
+    <Versus teams={teams} qs={qs} flash={flashes} over={over} onAnswer={onAnswer} locked={[Boolean(shot), Boolean(shot)]}
+      resting={{ team: keeper, text: "is in goal. Get ready to shoot next!" }}>
       <div className="flex w-full items-center justify-between">
         {[0, 1].map((t) => (
           <div key={t} className={cn("flex flex-col gap-1", t === 1 && "items-end")}>
@@ -195,8 +217,10 @@ export function PenaltyShootout({ teams, decks, onEnd, seconds }: Props & { seco
           </div>
         ))}
       </div>
-      <div className="relative w-full">
-        <svg viewBox="0 0 400 200" className="w-full" aria-hidden>
+      <div className="relative w-full min-h-[220px] flex-1">
+        <Stage3D scene="shootout" className="h-full" label={`${teams[kicker]!.name} to shoot. ${st.score[0]} – ${st.score[1]}`}
+          state={{ colors: teams.map((t) => t.color), kicker, kick: shot } satisfies ShootState}
+          fallback={<svg viewBox="0 0 400 200" className="w-full" aria-hidden>
           <rect x={0} y={150} width={400} height={50} fill="#4ade80" />
           <path d="M60 150 L60 40 L340 40 L340 150" fill="none" stroke="#fff" strokeWidth={8} />
           <path d="M60 40 L340 40" stroke="#e2e8f0" strokeWidth={2} strokeDasharray="4 6" />
@@ -207,13 +231,13 @@ export function PenaltyShootout({ teams, decks, onEnd, seconds }: Props & { seco
             <path d="M-14 100 L-40 80 M14 100 L40 80" stroke={teams[keeper]!.color} strokeWidth={9} strokeLinecap="round" />
             <path d="M-6 132 L-10 150 M6 132 L10 150" stroke="#334155" strokeWidth={8} strokeLinecap="round" />
           </g>
-          <circle cx={banner?.good ? 290 : 200} cy={banner?.good ? 70 : 184} r={10} fill="#fff" stroke="#0f172a" strokeWidth={2} style={{ transition: "cx .4s, cy .4s" }} />
-        </svg>
-        {banner && <p className={cn("absolute inset-x-0 top-1/3 animate-fade-in text-center font-display text-5xl font-black drop-shadow", banner.good ? "text-emerald-600" : "text-rose-600")}>{banner.text}</p>}
+          <circle cx={shot?.goal ? 290 : 200} cy={shot?.goal ? 70 : 184} r={10} fill="#fff" stroke="#0f172a" strokeWidth={2} style={{ transition: "cx .4s, cy .4s" }} />
+        </svg>} />
+        {banner && <p className={cn("pointer-events-none absolute inset-x-0 top-1/4 z-10 animate-fade-in text-center font-display text-6xl font-black drop-shadow-[0_3px_3px_rgba(255,255,255,.9)]", banner.good ? "text-emerald-600" : "text-rose-600")}>{banner.text}</p>}
       </div>
-      <p className="font-display text-lg font-bold text-ink-900"><span style={{ color: teams[kicker]!.color }}>{teams[kicker]!.name} shoots</span> · <span style={{ color: teams[keeper]!.color }}>{teams[keeper]!.name} saves</span>{st.suddenDeath ? " · Sudden death" : ""}</p>
+      <p className="font-display text-lg font-bold text-ink-900"><span style={{ color: teams[kicker]!.color }}>{teams[kicker]!.name} shoots</span> · <span style={{ color: teams[keeper]!.color }}>{teams[keeper]!.name} in goal</span>{st.suddenDeath ? " · Sudden death" : ""}</p>
       <Clock left={left} seconds={seconds} />
-      <Note>Both teams get the same question. The shooter answering first scores; the keeper answering first saves. 5 kicks each, then sudden death.</Note>
+      <Note>The shooting team answers. Right: GOAL! Wrong or too slow: the keeper catches it. The teams take turns, 5 kicks each, then sudden death.</Note>
     </Versus>
   );
 }

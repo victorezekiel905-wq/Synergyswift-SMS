@@ -1,0 +1,574 @@
+import * as THREE from "three";
+import {
+  bounceCrowd, canvasTexture, checkerTexture, cheerPose, clamp01, crowd, damp, forest, grassTexture, lerp, makeStage, mat, paint, Person, phase,
+  runPose, shadowed, skyTexture, type Stage
+} from "./kit";
+
+/**
+ * The 3D scenes of the board games. Each reads the game's state every frame
+ * (positions, the last answer and when it came) and animates towards it, so the
+ * game logic stays in React and the scene only shows it.
+ */
+
+export type TugState = { pos: number; target: number; colors: string[]; pull: { team: number; at: number } | null; winner?: number | null };
+export type CarState = { pos: number[]; target: number; colors: string[]; boost: (number | null)[]; winner?: number | null };
+/** goal: the shooting team answered right. dir: which side the ball goes (−1 or 1); height 0 to 1. */
+export type Kick = { at: number; goal: boolean; dir: number; height: number };
+export type ShootState = { colors: string[]; kicker: number; kick: Kick | null };
+export type BoxState = { colors: string[]; health: number[]; hit: { on: number; dmg: number; at: number } | null; ko: number | null };
+
+export type SceneName = "tug" | "car" | "shootout" | "boxing";
+type Update = (dt: number, state: unknown, t: number) => void;
+
+const since = (at: number) => (Date.now() - at) / 1000;
+
+function ground(st: Stage, w: number, d: number, x = 0, z = 0, stripes = 16, repeat: [number, number] = [6, 6]) {
+  const g = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat("#ffffff", { map: grassTexture(stripes), roughness: 0.95 }));
+  (g.material.map as THREE.Texture).wrapS = (g.material.map as THREE.Texture).wrapT = THREE.RepeatWrapping;
+  (g.material.map as THREE.Texture).repeat.set(repeat[0], repeat[1]);
+  g.rotation.x = -Math.PI / 2; g.position.set(x, 0, z); g.receiveShadow = true;
+  st.scene.add(g);
+  return g;
+}
+
+// ---------------------------------------------------------------- tug of war
+
+const LINE = 2.2;
+
+function tug(st: Stage): Update {
+  const { scene, camera } = st;
+  scene.background = skyTexture("#6fb6f2", "#e4f3ff");
+  scene.fog = new THREE.Fog("#dcecf8", 35, 90);
+  ground(st, 140, 140, 0, 0, 18, [8, 8]);
+  const mud = new THREE.Mesh(new THREE.CircleGeometry(1, 32), mat("#6b4423", { roughness: 1 }));
+  mud.rotation.x = -Math.PI / 2; mud.scale.set(1.1, 2.1, 1); mud.position.y = 0.006; mud.receiveShadow = true;
+  scene.add(mud, paint(0.07, 3.6, 0, 0));
+  const lines = [paint(0.14, 3.6, -LINE, 0), paint(0.14, 3.6, LINE, 0)];
+  scene.add(...lines);
+  scene.add(forest(Array.from({ length: 40 }, (_, i) => [-40 + i * 2.1 + Math.random(), -18 - Math.random() * 10, 0.9 + Math.random() * 0.8] as [number, number, number])));
+  const fans = crowd({ x0: -9, x1: 9, z: -5.5, rows: 4, dir: -1 });
+  scene.add(fans.group);
+
+  const contest = new THREE.Group();
+  scene.add(contest);
+  const ROPE_Y = 1.08;
+  const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 11, 10), mat("#c9a26a", { roughness: 0.95 }));
+  rope.rotation.z = Math.PI / 2; rope.position.y = ROPE_Y;
+  const ribbon = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.4, 0.07), mat("#dc2626"));
+  ribbon.position.y = ROPE_Y - 0.18;
+  const bow = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.18, 4), mat("#dc2626"));
+  bow.position.y = ROPE_Y - 0.42; bow.rotation.x = Math.PI;
+  contest.add(shadowed(rope), shadowed(ribbon), shadowed(bow));
+
+  const people: { p: Person; team: number; i: number; side: number }[] = [];
+  for (const team of [0, 1]) for (let i = 0; i < 4; i++) {
+    const p = new Person({ shirt: "#888", socks: "#f8fafc" });
+    const side = i % 2 ? 1 : -1;
+    const dir = team === 0 ? -1 : 1;
+    p.root.position.set(dir * (1.25 + i * 0.78), 0, side * 0.22);
+    p.root.rotation.y = team === 0 ? Math.PI / 2 : -Math.PI / 2;
+    contest.add(p.root);
+    people.push({ p, team, i, side });
+  }
+
+  let x = 0, v = 0, shuffle = 0;
+  camera.position.set(0, 3.1, 9.6);
+  const look = new THREE.Vector3(0, 1, 0);
+  return (dt, raw, t) => {
+    const s = raw as TugState;
+    const tx = (s.pos * LINE) / Math.max(1, s.target);
+    v += (45 * (tx - x) - 9 * v) * dt; x += v * dt;
+    contest.position.x = x;
+    shuffle += Math.abs(v) * dt * 11;
+    lines.forEach((l, k) => (l.material as THREE.MeshStandardMaterial).color.set(s.colors[k] ?? "#fff"));
+    const over = s.winner !== undefined;
+    const pullAge = s.pull ? since(s.pull.at) : 99;
+    for (const { p, team, i, side } of people) {
+      p.shirt.color.set(s.colors[team] ?? "#888");
+      // The arm nearer the rope reaches straight to it; the far one crosses the body.
+      const near = side > 0 ? { shLz: 0.38, shRz: 0.3 } : { shLz: -0.3, shRz: -0.38 };
+      const mine = team === 0 ? near : { shLz: -near.shRz, shRz: -near.shLz };
+      if (over && s.winner === team) {
+        p.pose({ ...cheerPose(t + i), drop: 0 });
+        p.root.position.y = Math.abs(Math.sin(t * 7 + i * 1.3)) * 0.28;
+        p.tilt.rotation.x = damp(p.tilt.rotation.x, 0, 6, dt);
+      } else if (over && s.winner !== null) {
+        p.pose({ lean: 0.3, shLx: -1.6, shRx: -1.6, elL: -0.4, elR: -0.4, hipL: -0.3, knL: 0.6, hipR: 0.2, knR: 0.4 });
+        p.tilt.rotation.x = damp(p.tilt.rotation.x, 1.42, 3.2, dt);
+        p.root.position.y = 0;
+      } else {
+        const heave = s.pull?.team === team && pullAge < 0.55;
+        const dragged = s.pull && s.pull.team !== team && pullAge < 0.55;
+        const lean = over ? -0.2 : heave ? -0.82 : dragged ? -0.28 : -0.58 + Math.sin(t * 5 + i) * 0.03;
+        const stepping = Math.min(1, Math.abs(v) * 1.6);
+        const sh = Math.sin(shuffle + i * 1.9) * 0.35 * stepping;
+        p.pose({
+          lean, head: -lean * 0.6, drop: heave ? 0.26 : 0.17,
+          shLx: -1.0 - lean * 0.35, shRx: -1.05 - lean * 0.35, elL: -0.25, elR: -0.3, ...mine,
+          hipL: -0.62 + sh, knL: 0.28 + Math.max(0, sh), hipR: 0.42 - sh, knR: 0.22 + Math.max(0, -sh)
+        });
+        p.root.position.y = 0;
+        p.tilt.rotation.x = damp(p.tilt.rotation.x, 0, 6, dt);
+      }
+      p.update(dt, 10);
+    }
+    rope.rotation.x = Math.sin(t * 13) * (Math.abs(v) > 0.05 ? 0.01 : 0.002);
+    bounceCrowd(fans, t, over ? 1 : pullAge < 1 ? 0.6 : 0.15);
+    const camX = x * 0.45 + Math.sin(t * 0.25) * 0.4;
+    // Far enough back that both teams fit, however narrow the view.
+    const dist = Math.max(9.6, 4.6 / (Math.tan((camera.fov * Math.PI) / 360) * camera.aspect));
+    camera.position.x = damp(camera.position.x, camX, 2, dt);
+    camera.position.z = dist; camera.position.y = 1.9 + dist * 0.09;
+    look.set(x * 0.6, 0.3 + dist * 0.115, 0);
+    camera.lookAt(look);
+  };
+}
+
+// ---------------------------------------------------------------- car race
+
+const TRACK = 70;
+
+function car(color: string) {
+  const g = new THREE.Group();
+  const body = new THREE.Group();
+  g.add(body);
+  const paintM = mat(color, { roughness: 0.28, metalness: 0.45 });
+  const dark = mat("#0f172a", { roughness: 0.4 }), glass = mat("#1e3a5f", { roughness: 0.1, metalness: 0.6 });
+  const lower = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.34, 1.02), paintM); lower.position.y = 0.42;
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.22, 0.96), paintM); nose.position.set(1.32, 0.36, 0);
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.34, 0.86), glass); cabin.position.set(-0.15, 0.76, 0);
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.06, 0.82), paintM); roof.position.set(-0.2, 0.95, 0);
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 1.12), dark); wing.position.set(-1.12, 0.86, 0);
+  const strut = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.24, 0.6), dark); strut.position.set(-1.1, 0.7, 0);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.32, 0.02, 0.22), mat("#f8fafc")); stripe.position.y = 0.6;
+  const light = mat("#fffbe6", { emissive: "#fff1a8", emissiveIntensity: 0.8 });
+  const hl1 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.08, 0.2), light); hl1.position.set(1.62, 0.4, 0.32);
+  const hl2 = hl1.clone(); hl2.position.z = -0.32;
+  body.add(lower, nose, cabin, roof, wing, strut, stripe, hl1, hl2);
+  const wheels: THREE.Group[] = [];
+  const tyre = new THREE.CylinderGeometry(0.3, 0.3, 0.24, 18), hub = new THREE.CylinderGeometry(0.15, 0.15, 0.25, 10);
+  for (const [wx, wz] of [[0.78, 0.52], [0.78, -0.52], [-0.78, 0.52], [-0.78, -0.52]] as const) {
+    const spin = new THREE.Group(); spin.position.set(wx, 0.3, wz);
+    const t = new THREE.Mesh(tyre, mat("#111111", { roughness: 0.9 })); t.rotation.x = Math.PI / 2;
+    const h = new THREE.Mesh(hub, mat("#cbd5e1", { metalness: 0.7, roughness: 0.3 })); h.rotation.x = Math.PI / 2;
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.05, 0.26), mat("#64748b")); spoke.position.z = 0;
+    spin.add(t, h, spoke);
+    g.add(spin); wheels.push(spin);
+  }
+  const flameM = new THREE.MeshBasicMaterial({ color: "#ff8a1f", transparent: true, opacity: 0.9 });
+  const flames = [0.22, -0.22].map((z) => { const f = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.7, 10), flameM); f.rotation.z = Math.PI / 2; f.position.set(-1.5, 0.38, z); f.visible = false; g.add(f); return f; });
+  shadowed(g);
+  flames.forEach((f) => (f.castShadow = false));
+  return { g, body, wheels, paint: paintM, flames, x: 0, v: 0 };
+}
+
+function race(st: Stage): Update {
+  const { scene, camera } = st;
+  scene.background = skyTexture("#5aa9ec", "#e6f4ff");
+  scene.fog = new THREE.Fog("#dcecf8", 45, 140);
+  ground(st, 320, 200, TRACK / 2, 0, 20, [12, 8]);
+  const roadTex = canvasTexture(256, 256, (g) => {
+    g.fillStyle = "#3a3f47"; g.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 3000; i++) { g.fillStyle = `rgba(255,255,255,${Math.random() * 0.06})`; g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2); }
+  }, [40, 3]);
+  const road = new THREE.Mesh(new THREE.PlaneGeometry(TRACK + 120, 7.2), mat("#ffffff", { map: roadTex, roughness: 0.92 }));
+  road.rotation.x = -Math.PI / 2; road.position.set(TRACK / 2, 0.005, 0); road.receiveShadow = true;
+  scene.add(road, paint(TRACK + 120, 0.14, TRACK / 2, 3.3), paint(TRACK + 120, 0.14, TRACK / 2, -3.3), paint(0.4, 7.2, 0, 0));
+  for (let x = -40; x < TRACK + 70; x += 4) scene.add(paint(2, 0.14, x, 0));
+  const kerb = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.08, 0.5), mat("#ffffff"), 2 * (TRACK + 120));
+  let k = 0;
+  const m4 = new THREE.Matrix4();
+  for (const z of [3.85, -3.85]) for (let i = 0; i < TRACK + 120; i++, k++) {
+    kerb.setMatrixAt(k, m4.makeTranslation(-50 + i, 0.04, z));
+    kerb.setColorAt(k, new THREE.Color(i % 2 ? "#dc2626" : "#f8fafc"));
+  }
+  kerb.receiveShadow = true;
+  scene.add(kerb);
+  const finish = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 7.2), mat("#ffffff", { map: checkerTexture(4, 16) }));
+  finish.rotation.x = -Math.PI / 2; finish.position.set(TRACK, 0.013, 0);
+  scene.add(finish);
+  const gantry = (x: number, banner: THREE.Material) => {
+    const g = new THREE.Group();
+    for (const z of [4.4, -4.4]) { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 4.6, 10), mat("#94a3b8", { metalness: 0.5 })); p.position.set(x, 2.3, z); g.add(p); }
+    const b = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.9, 9), banner); b.position.set(x, 4.4, 0); g.add(b);
+    return shadowed(g);
+  };
+  scene.add(gantry(TRACK, mat("#ffffff", { map: checkerTexture(2, 20) })), gantry(0, mat("#1d4ed8")));
+  const spots: [number, number, number][] = [];
+  for (let x = -40; x < TRACK + 60; x += 3.2) { spots.push([x + Math.random() * 2, 10 + Math.random() * 12, 0.8 + Math.random() * 0.9]); spots.push([x + Math.random() * 2, -16 - Math.random() * 10, 0.9 + Math.random() * 0.9]); }
+  scene.add(forest(spots));
+  const fans = crowd({ x0: 8, x1: TRACK + 8, z: -6.2, rows: 3, dir: -1, spacing: 0.7 });
+  scene.add(fans.group);
+
+  const cars = [car("#888"), car("#888")];
+  cars[0]!.g.position.z = 1.65; cars[1]!.g.position.z = -1.65;
+  scene.add(cars[0]!.g, cars[1]!.g);
+  camera.position.set(-7, 3.2, 0);
+  const look = new THREE.Vector3();
+  return (dt, raw, t) => {
+    const s = raw as CarState;
+    const over = s.winner !== undefined;
+    cars.forEach((c, i) => {
+      c.paint.color.set(s.colors[i] ?? "#888");
+      const boosting = s.boost[i] != null && since(s.boost[i]!) < 1.3;
+      const tx = over && s.winner === i ? TRACK + 14 : (Math.min(s.target, s.pos[i] ?? 0) / Math.max(1, s.target)) * TRACK;
+      const a = Math.max(-14, Math.min(boosting ? 26 : 15, (tx - c.x) * 4.2 - c.v * 3));
+      c.v += a * dt; c.x += c.v * dt;
+      c.g.position.x = c.x;
+      for (const w of c.wheels) w.rotation.z -= (c.v * dt) / 0.3;
+      c.body.rotation.z = damp(c.body.rotation.z, Math.max(-0.05, Math.min(0.05, a * 0.004)), 8, dt);
+      c.body.position.y = Math.sin(t * 42 + i) * 0.006 + Math.sin(c.x * 3) * 0.004 * Math.min(1, Math.abs(c.v));
+      c.flames.forEach((f, j) => { f.visible = boosting; f.scale.set(1, 0.7 + Math.random() * 0.8, 1); f.position.x = -1.5 - f.scale.y * 0.25; (f.material as THREE.MeshBasicMaterial).color.setHSL(0.07 + Math.random() * 0.05, 1, 0.55 + j * 0.02); });
+    });
+    // A chase camera behind the car at the back, looking down the track at the leader.
+    const xs = cars.map((c) => c.x);
+    const back = Math.min(...xs), front = Math.max(...xs), mid = (back + front) / 2;
+    const wide = camera.aspect > 1.2;
+    // Never so far back that the leader is a dot: a car far behind drops out of view.
+    camera.position.x = damp(camera.position.x, Math.max(back - (wide ? 5.5 : 7), front - 20), 3, dt);
+    camera.position.y = damp(camera.position.y, wide ? 2.6 : 3.2, 3, dt);
+    camera.position.z = damp(camera.position.z, wide ? 3 : 0, 3, dt);
+    look.set(Math.max(back + 6, front + 4), 0.4, wide ? -0.6 : 0);
+    camera.lookAt(look);
+    st.sun.position.set(mid + 8, 14, 9); st.sun.target.position.set(mid, 0, 0);
+    bounceCrowd(fans, t, over ? 1 : 0.35);
+  };
+}
+
+// ---------------------------------------------------------------- penalty shootout
+
+const SPOT = 11, POST = 3.66, BAR = 2.44;
+
+function ballTexture() {
+  return canvasTexture(256, 128, (g) => {
+    g.fillStyle = "#f8fafc"; g.fillRect(0, 0, 256, 128);
+    g.fillStyle = "#111827";
+    for (const [x, y] of [[20, 64], [84, 30], [84, 98], [148, 64], [212, 30], [212, 98], [52, 8], [180, 120], [116, 120], [244, 64]] as const) {
+      g.beginPath();
+      for (let k = 0; k < 5; k++) { const a = (k / 5) * Math.PI * 2 - Math.PI / 2; g.lineTo(x + Math.cos(a) * 14, y + Math.sin(a) * 14); }
+      g.fill();
+    }
+  });
+}
+
+function net() {
+  const pts: number[] = [];
+  const seg = (a: number[], b: number[]) => pts.push(...a, ...b);
+  const D = 2, TOP = 2.2, step = 0.22;
+  for (let x = -POST; x <= POST + 0.01; x += step) { seg([x, BAR, 0], [x, TOP, -D]); seg([x, TOP, -D], [x, 0, -D]); }
+  for (let y = 0; y <= TOP; y += step) seg([-POST, y, -D], [POST, y, -D]);
+  for (let u = 0; u <= 1.001; u += step / D) { const z = -D * u, y = lerp(BAR, TOP, u); seg([-POST, y, z], [POST, y, z]); }
+  for (const x of [-POST, POST]) {
+    for (let z = 0; z >= -D - 0.01; z -= step) seg([x, 0, z], [x, lerp(BAR, TOP, -z / D), z]);
+    for (let y = 0; y <= BAR; y += step) seg([x, y, 0], [x, Math.min(y, TOP), -D]);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+  return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: "#e2e8f0", transparent: true, opacity: 0.55 }));
+}
+
+function shootout(st: Stage): Update {
+  const { scene, camera } = st;
+  scene.background = skyTexture("#3f87d6", "#d8ecff");
+  scene.fog = new THREE.Fog("#cfe3f5", 40, 110);
+  ground(st, 90, 70, 0, 8, 14, [1, 1]);
+  scene.add(paint(46, 0.12, 0, 0), paint(0.12, 5.5, -9.16, 2.75), paint(0.12, 5.5, 9.16, 2.75), paint(18.44, 0.12, 0, 5.5),
+    paint(0.12, 16.5, -20.16, 8.25), paint(0.12, 16.5, 20.16, 8.25), paint(40.44, 0.12, 0, 16.5));
+  const spot = new THREE.Mesh(new THREE.CircleGeometry(0.12, 16), mat("#f8fafc")); spot.rotation.x = -Math.PI / 2; spot.position.set(0, 0.013, SPOT);
+  const arc = new THREE.Mesh(new THREE.RingGeometry(9.09, 9.21, 48, 1, Math.PI + 0.645, Math.PI - 1.29), mat("#f8fafc"));
+  arc.rotation.x = -Math.PI / 2; arc.position.set(0, 0.012, SPOT);
+  scene.add(spot, arc);
+  const white = mat("#ffffff", { roughness: 0.4 });
+  const goal = new THREE.Group();
+  for (const x of [-POST, POST]) { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, BAR, 12), white); p.position.set(x, BAR / 2, 0); goal.add(p); }
+  const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, POST * 2 + 0.12, 12), white); bar.rotation.z = Math.PI / 2; bar.position.y = BAR;
+  goal.add(bar);
+  shadowed(goal);
+  goal.add(net());
+  scene.add(goal);
+  const boards = ["#1d4ed8", "#f59e0b", "#059669", "#dc2626", "#7c3aed", "#0891b2"];
+  for (let i = 0; i < 8; i++) { const b = new THREE.Mesh(new THREE.BoxGeometry(5, 0.9, 0.12), mat(boards[i % boards.length]!, { emissive: boards[i % boards.length]!, emissiveIntensity: 0.25 })); b.position.set(-20 + i * 5.05 + 2.5, 0.45, -4.6); scene.add(shadowed(b)); }
+  const fans = crowd({ x0: -20, x1: 20, z: -7, rows: 6, dir: -1, spacing: 0.6 });
+  scene.add(fans.group);
+
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.11, 20, 14), mat("#ffffff", { map: ballTexture(), roughness: 0.5 }));
+  ball.castShadow = true;
+  scene.add(ball);
+  const kicker = new Person({ shirt: "#888", socks: "#f8fafc" });
+  const keeper = new Person({ shirt: "#888", gloves: "#f8fafc", socks: "#111827" });
+  scene.add(kicker.root, keeper.root);
+  const K0 = new THREE.Vector3(-0.85, 0, 13.3), K1 = new THREE.Vector3(-0.16, 0, 11.48);
+  const hands = new THREE.Vector3(), h2 = new THREE.Vector3(), from = new THREE.Vector3(), to = new THREE.Vector3();
+  let last: Kick | null = null;
+
+  const reset = () => {
+    kicker.root.position.copy(K0); kicker.root.rotation.y = Math.PI; kicker.tilt.rotation.set(0, 0, 0);
+    kicker.pose({}); kicker.snap();
+    keeper.root.position.set(0, 0, 0.35); keeper.root.rotation.y = 0; keeper.tilt.rotation.set(0, 0, 0);
+    ball.position.set(0, 0.11, SPOT);
+  };
+  reset();
+  camera.position.set(0.35, 2.3, 19);
+  const look = new THREE.Vector3(0, 1.0, 4);
+
+  return (dt, raw, t) => {
+    const s = raw as ShootState;
+    kicker.shirt.color.set(s.colors[s.kicker] ?? "#888");
+    keeper.shirt.color.set(s.colors[1 - s.kicker] ?? "#888");
+    const k = s.kick;
+    if (k !== last) { if (!k) reset(); last = k; }
+    let excite = 0.15;
+    if (!k) {
+      // Waiting for the answer: the keeper sways on the line, the shooter stands over the ball.
+      keeper.root.position.x = Math.sin(t * 2.1) * 0.35;
+      keeper.root.position.y = Math.abs(Math.sin(t * 4.2)) * 0.04;
+      keeper.pose({ drop: 0.2, lean: 0.28, head: -0.2, shLx: -0.5, shRx: -0.5, shLz: 0.75, shRz: -0.75, elL: -0.5, elR: -0.5, hipL: -0.35, knL: 0.6, hipR: -0.35, knR: 0.6 });
+      kicker.pose({ lean: 0.05 + Math.sin(t * 1.6) * 0.02, shLz: 0.15, shRz: -0.15, elL: -0.2, elR: -0.2, hipL: -0.05, knL: 0.08, hipR: 0.1, knR: 0.1 });
+      kicker.root.position.copy(K0);
+      ball.position.set(0, 0.11, SPOT);
+    } else {
+      const a = since(k.at);
+      const D = k.goal ? -k.dir : k.dir; // the keeper guesses wrong on a goal
+      // The run-up and the kick.
+      const run = phase(a, 0, 0.66);
+      kicker.root.position.lerpVectors(K0, K1, run);
+      kicker.root.rotation.y = Math.PI + 0.25 * (1 - run);
+      if (a < 0.66) kicker.pose(runPose(a * 15, 1));
+      else if (a < 0.76) kicker.pose({ lean: -0.1, shLz: 0.9, shRz: -0.5, hipL: -0.25, knL: 0.35, hipR: 0.95, knR: 1.4, drop: 0.08 });
+      else if (a < 1.3) kicker.pose({ lean: -0.22, shLz: 1.0, shRz: -0.7, shLx: -0.3, hipL: -0.1, knL: 0.2, hipR: -1.45, knR: 0.12, drop: 0.04 });
+      else if (k.goal) {
+        // Off to the corner flag with both arms up, out of the way of the net.
+        const c = phase(a, 1.3, 2.5);
+        kicker.root.position.set(lerp(K1.x, -k.dir * 4.2, c), 0, lerp(K1.z, 9.2, c));
+        kicker.root.rotation.y = Math.atan2(-k.dir * 4.2 - K1.x, 9.2 - K1.z) * (c < 1 ? 1 : 0) + (c < 1 ? 0 : Math.PI * 0.75 * -k.dir);
+        const { shLx: _a, shRx: _b, elL: _c, elR: _d, ...legs } = runPose(a * 13, c < 1 ? 1 : 0);
+        kicker.pose({ ...legs, ...cheerPose(t), lean: -0.05 });
+        kicker.root.position.y = c >= 1 ? Math.abs(Math.sin(t * 7)) * 0.3 : 0;
+        excite = 1;
+      }
+      else {
+        // Hands on head, turning away to the side so the save can be seen.
+        const c = phase(a, 1.3, 2.2);
+        kicker.root.position.set(lerp(K1.x, K1.x - 1.3, c), 0, lerp(K1.z, 12.4, c));
+        kicker.root.rotation.y = lerp(Math.PI, Math.PI * 0.35, c);
+        kicker.pose({ ...runPose(a * 9, c < 1 ? 0.5 : 0), shLx: -2.7, shRx: -2.7, shLz: 0.75, shRz: -0.75, elL: -2.4, elR: -2.4, head: 0.4, lean: 0.2 });
+      }
+      kicker.update(dt, a < 1.3 ? 26 : 9);
+      // The keeper dives.
+      const u = phase(a, 0.76, 1.25);
+      keeper.root.position.x = D * 0.55 * u;
+      keeper.root.position.y = Math.sin(Math.PI * Math.min(1, u)) * 0.45;
+      keeper.tilt.rotation.z = -D * 1.38 * u;
+      if (a < 0.76) keeper.pose({ drop: 0.26, lean: 0.3, shLx: -0.5, shRx: -0.5, shLz: 0.7, shRz: -0.7, elL: -0.5, elR: -0.5, hipL: -0.4, knL: 0.8, hipR: -0.4, knR: 0.8 });
+      else if (!k.goal && a > 1.45) keeper.pose({ shLx: -1.5, shRx: -1.5, shLz: -0.3, shRz: 0.3, elL: -1.6, elR: -1.6, lean: 0.25, hipL: -0.5, knL: 0.9, hipR: -0.2, knR: 0.5 });
+      else keeper.pose({ shLx: -2.95, shRx: -2.95, shLz: D * 0.25, shRz: D * 0.25, elL: -0.15, elR: -0.15, hipL: 0.1, hipR: -0.2, knR: 0.3 });
+      keeper.update(dt, 16);
+      // The ball.
+      keeper.handL.getWorldPosition(hands); keeper.handR.getWorldPosition(h2); hands.add(h2).multiplyScalar(0.5);
+      const fl = phase(a, 0.76, 1.32);
+      if (a < 0.76) ball.position.set(0, 0.11, SPOT);
+      else if (k.goal) {
+        from.set(0, 0.11, SPOT); to.set(k.dir * 2.75, 0.35 + k.height * 1.75, -0.05);
+        if (a < 1.32) {
+          const lin = clamp01((a - 0.76) / 0.56);
+          ball.position.lerpVectors(from, to, lin);
+          ball.position.y += Math.sin(Math.PI * lin) * 0.6;
+        } else {
+          const n = phase(a, 1.32, 1.7);
+          ball.position.set(lerp(to.x, k.dir * 3.05, n), Math.max(0.11, lerp(to.y, 0.11, phase(a, 1.4, 2.0)) + Math.abs(Math.sin(n * 3)) * 0.1 * (1 - n)), lerp(to.z, -1.8, n));
+          excite = 1;
+        }
+      } else {
+        from.set(0, 0.11, SPOT); to.set(D * 2.3, 0.6 + k.height * 0.8, 0.5);
+        const lin = clamp01((a - 0.76) / 0.56);
+        ball.position.lerpVectors(from, to, lin);
+        ball.position.y += Math.sin(Math.PI * lin) * 0.5;
+        // In the gloves at the end of the flight, and held there.
+        const grab = phase(a, 1.05, 1.3);
+        if (grab > 0) ball.position.lerp(hands, grab);
+        excite = a > 1.3 ? 0.7 : 0.4;
+      }
+      if (fl > 0 && fl < 1) ball.rotation.x -= dt * 18;
+    }
+    if (!k) { kicker.update(dt, 8); keeper.update(dt, 8); kicker.root.position.y = 0; }
+    bounceCrowd(fans, t, excite);
+    // Behind the shooter; in to the goal as the ball flies. A narrow view stands further back.
+    const zoom = k ? phase(since(k.at), 0.5, 1.3) : 0;
+    const back = camera.aspect < 1.2 ? 1.6 : 0;
+    camera.position.z = damp(camera.position.z, 17.4 + back - zoom * 3.4, 3, dt);
+    camera.position.x = damp(camera.position.x, 0.35 - zoom * 0.35, 3, dt);
+    camera.position.y = 2.1 + back * 0.15;
+    camera.lookAt(look);
+  };
+}
+
+// ---------------------------------------------------------------- boxing
+
+const RING_Y = 0.9;
+
+function boxing(st: Stage): Update {
+  const { scene, camera, sun, hemi } = st;
+  scene.background = skyTexture("#05070f", "#1e2433");
+  hemi.intensity = 0.55; hemi.color.set("#c7d2fe"); hemi.groundColor.set("#1f2937");
+  sun.position.set(1.5, 14, 3); sun.intensity = 2.6;
+  const s2 = sun.shadow.camera; s2.left = -6; s2.right = 6; s2.top = 6; s2.bottom = -6; s2.updateProjectionMatrix();
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), mat("#1f2430", { roughness: 1 }));
+  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true;
+  scene.add(floor);
+  const canvasTex = canvasTexture(512, 512, (g) => {
+    g.fillStyle = "#dfe7f2"; g.fillRect(0, 0, 512, 512);
+    g.strokeStyle = "#94a3b8"; g.lineWidth = 10; g.strokeRect(24, 24, 464, 464);
+    g.fillStyle = "rgba(30,58,138,.18)"; g.beginPath(); g.arc(256, 256, 90, 0, Math.PI * 2); g.fill();
+    for (let i = 0; i < 4000; i++) { g.fillStyle = `rgba(0,0,0,${Math.random() * 0.04})`; g.fillRect(Math.random() * 512, Math.random() * 512, 2, 2); }
+  });
+  const skirt = new THREE.Mesh(new THREE.BoxGeometry(7, RING_Y - 0.06, 7), mat("#111827"));
+  skirt.position.y = (RING_Y - 0.06) / 2;
+  const mat_ = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.08, 6.6), [mat("#1e3a8a"), mat("#1e3a8a"), mat("#ffffff", { map: canvasTex, roughness: 0.85 }), mat("#1e3a8a"), mat("#1e3a8a"), mat("#1e3a8a")]);
+  mat_.position.y = RING_Y - 0.04; mat_.receiveShadow = true;
+  scene.add(shadowed(skirt, true, true), mat_);
+  const posts: THREE.MeshStandardMaterial[] = [];
+  for (const x of [-3, 3]) for (const z of [-3, 3]) {
+    const pm = mat("#e5e7eb", { roughness: 0.4 });
+    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.6, 12), mat("#9ca3af", { metalness: 0.6, roughness: 0.3 })); p.position.set(x, RING_Y + 0.8, z);
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.3, 0.24), pm); pad.position.set(x, RING_Y + 0.75, z);
+    scene.add(shadowed(p), shadowed(pad));
+    posts.push(pm);
+  }
+  const ropeM = [mat("#dc2626"), mat("#f8fafc"), mat("#1d4ed8")];
+  [0.42, 0.82, 1.22].forEach((h, r) => {
+    for (const [x, z, rot] of [[0, 3, 0], [0, -3, 0], [3, 0, 1], [-3, 0, 1]] as const) {
+      const rp = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 6, 8), ropeM[r]!);
+      rp.rotation.z = Math.PI / 2; if (rot) rp.rotation.y = Math.PI / 2;
+      rp.position.set(x, RING_Y + h, z); rp.castShadow = true;
+      scene.add(rp);
+    }
+  });
+  const sides = [
+    crowd({ x0: -8, x1: 8, z: -6.5, rows: 5, dir: -1, y0: 0 }),
+    crowd({ x0: -7, x1: 7, z: -6.5, rows: 5, dir: -1, y0: 0 }),
+    crowd({ x0: -7, x1: 7, z: -6.5, rows: 5, dir: -1, y0: 0 })
+  ];
+  sides[1]!.group.rotation.y = Math.PI / 2; sides[2]!.group.rotation.y = -Math.PI / 2;
+  for (const c of sides) scene.add(c.group);
+  // Lamps over the ring.
+  for (const x of [-2.5, 2.5]) { const l = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.1, 0.6), mat("#ffffff", { emissive: "#fff8e1", emissiveIntensity: 2 })); l.position.set(x, 7, 0); scene.add(l); }
+
+  const boxers = [0, 1].map((i) => {
+    const p = new Person({ shirt: "#888", bare: true, shorts: "#888", gloves: "#888", socks: "#f8fafc" });
+    p.root.rotation.y = i === 0 ? Math.PI / 2 : -Math.PI / 2;
+    scene.add(p.root);
+    return p;
+  });
+  const back = [0, 0], backV = [0, 0];
+  const spark = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: canvasTexture(128, 128, (g) => {
+      const gr = g.createRadialGradient(64, 64, 4, 64, 64, 64); gr.addColorStop(0, "rgba(255,255,255,1)"); gr.addColorStop(0.35, "rgba(255,220,80,.9)"); gr.addColorStop(1, "rgba(255,120,0,0)");
+      g.fillStyle = gr; g.beginPath();
+      for (let k = 0; k < 16; k++) { const a = (k / 16) * Math.PI * 2, r = k % 2 ? 26 : 64; g.lineTo(64 + Math.cos(a) * r, 64 + Math.sin(a) * r); }
+      g.fill();
+    }), transparent: true, depthWrite: false
+  }));
+  spark.visible = false;
+  scene.add(spark);
+  const headPos = new THREE.Vector3();
+  const look = new THREE.Vector3(0, RING_Y + 0.95, 0);
+  let koPull = 0;
+
+  return (dt, raw, t) => {
+    const s = raw as BoxState;
+    posts.forEach((pm, k) => pm.color.set(s.colors[k < 2 ? 0 : 1] ?? "#fff"));
+    const hitAge = s.hit ? since(s.hit.at) : 99;
+    boxers.forEach((p, i) => {
+      const c = s.colors[i] ?? "#888";
+      p.shorts.color.set(c); p.gloves?.color.set(c);
+      const dir = i === 0 ? 1 : -1; // towards the other boxer
+      const hp = s.health[i] ?? 100;
+      const attacking = s.hit && s.hit.on !== i && hitAge < 0.6;
+      const struck = s.hit && s.hit.on === i && hitAge > 0.07 && hitAge < 0.5;
+      const combo = (s.hit?.dmg ?? 0) >= 20;
+      const guard = { lean: 0.14, drop: 0.1, head: 0.1, shLx: -0.55, shRx: -0.55, shLz: -0.28, shRz: 0.28, elL: -2.15, elR: -2.15, hipL: -0.32, knL: 0.38, hipR: 0.22, knR: 0.32 };
+      let step = 0;
+      if (s.ko !== null) {
+        if (s.ko === i) {
+          p.pose({ shLx: -0.6, shRx: -0.9, shLz: 0.9, shRz: -0.9, elL: -0.3, elR: -0.2, head: -0.4, hipL: -0.6, knL: 0.9, hipR: -0.3, knR: 0.5 });
+          p.tilt.rotation.x = damp(p.tilt.rotation.x, -1.5, 3.2, dt);
+        } else { p.pose({ ...cheerPose(t), lean: -0.05 }); p.root.position.y = RING_Y + Math.abs(Math.sin(t * 6)) * 0.22; }
+      } else if (attacking) {
+        const jab = hitAge < 0.26, hook = combo && hitAge >= 0.26;
+        if (jab) p.pose({ ...guard, shRx: -1.58, elR: -0.05, shRz: 0.12, twist: -0.45, lean: 0.24 });
+        else if (hook) p.pose({ ...guard, shLx: -1.45, shLz: -0.95, elL: -1.2, twist: 0.5, lean: 0.22 });
+        else p.pose(guard);
+        step = 0.22;
+      } else if (struck) {
+        p.pose({ ...guard, head: -0.6, lean: -0.38, shLz: 0.1, shRz: -0.1, elL: -1.6, elR: -1.6 });
+      } else {
+        const wobble = hp < 35 ? Math.sin(t * 3.1 + i) * 0.16 : 0;
+        p.pose({ ...guard, side: wobble, drop: guard.drop + (hp < 35 ? 0.06 : 0) });
+      }
+      if (struck) backV[i] = (backV[i] ?? 0) - 6 * dt * 8;
+      backV[i] = (backV[i] ?? 0) + (-30 * (back[i] ?? 0) - 7 * (backV[i] ?? 0)) * dt;
+      back[i] = Math.max(-0.45, (back[i] ?? 0) + (backV[i] ?? 0) * dt);
+      p.update(dt, attacking ? 30 : 14);
+      const bob = s.ko === null ? Math.abs(Math.sin(t * 4.2 + i * 1.7)) * 0.035 : 0;
+      p.root.position.x = -dir * 0.82 + dir * step * 0.6 + dir * (back[i] ?? 0) + Math.sin(t * 1.3 + i) * 0.05;
+      if (s.ko === null || s.ko === i) p.root.position.y = RING_Y + bob;
+      p.root.position.z = Math.sin(t * 0.9 + i * 2) * 0.08;
+      if (s.ko === null) p.tilt.rotation.x = damp(p.tilt.rotation.x, 0, 6, dt);
+    });
+    if (s.hit && hitAge > 0.07 && hitAge < 0.38) {
+      boxers[s.hit.on]!.head.getWorldPosition(headPos);
+      spark.position.copy(headPos).add(new THREE.Vector3(0, 0.1, 0.1));
+      const u = (hitAge - 0.07) / 0.31;
+      spark.scale.setScalar(0.25 + u * (0.6 + (s.hit.dmg - 10) * 0.025));
+      (spark.material as THREE.SpriteMaterial).opacity = 1 - u;
+      spark.visible = true;
+    } else spark.visible = false;
+    for (const c of sides) bounceCrowd(c, t, s.ko !== null ? 1 : hitAge < 1 ? 0.7 : 0.2);
+    // A slow swing round the ring; a little shake on every punch. Closer in a narrow view.
+    const ang = Math.sin(t * 0.17) * 0.5;
+    // On a knock-out, back off and turn to the boxer on the canvas.
+    koPull = damp(koPull, s.ko !== null ? 1 : 0, 2, dt);
+    look.x = (s.ko === 0 ? -1 : s.ko === 1 ? 1 : 0) * 1.1 * koPull;
+    const r = (camera.aspect < 1.2 ? 6.2 : 7.2) + koPull * 2;
+    const shake = hitAge < 0.25 ? (Math.random() - 0.5) * 0.06 : 0;
+    camera.position.set(Math.sin(ang) * r + shake, RING_Y + 1.9 + shake, Math.cos(ang) * r);
+    camera.lookAt(look);
+  };
+}
+
+const BUILD: Record<SceneName, (st: Stage) => Update> = { tug, car: race, shootout, boxing };
+
+/** Draws a scene into `host` until the returned function is called. Throws when WebGL is not available. */
+export function mount(host: HTMLElement, name: SceneName, get: () => unknown): () => void {
+  const st = makeStage(host);
+  const update = BUILD[name](st);
+  let raf = 0, last = performance.now(), alive = true, since0 = performance.now(), count = 0, level = 0;
+  const loop = (now: number) => {
+    if (!alive) return;
+    // A frame's timestamp can be a little before `last` (it is when the frame began): never step backwards.
+    // Slow panels draw few frames: the movement keeps real time in small steps (up to a quarter second).
+    let dt = Math.max(0, Math.min(0.25, (now - last) / 1000)); last = Math.max(last, now);
+    const state = get();
+    while (dt > 0.034) { update(0.033, state, now / 1000 - dt); dt -= 0.033; }
+    update(dt, state, now / 1000);
+    // A slow panel: first draw fewer pixels, then drop the shadows.
+    count++;
+    if (now - since0 > 2500) {
+      if (count * 1000 / (now - since0) < 24 && level < 2) {
+        level++;
+        if (level === 1) st.renderer.setPixelRatio(1);
+        else {
+          st.renderer.shadowMap.enabled = false;
+          st.scene.traverse((o) => { const m = (o as THREE.Mesh).material; if (m) (Array.isArray(m) ? m : [m]).forEach((x) => (x.needsUpdate = true)); });
+        }
+      }
+      since0 = now; count = 0;
+    }
+    st.renderer.render(st.scene, st.camera);
+    raf = requestAnimationFrame(loop);
+  };
+  update(0.016, get(), performance.now() / 1000);
+  st.renderer.render(st.scene, st.camera);
+  raf = requestAnimationFrame(loop);
+  return () => { alive = false; cancelAnimationFrame(raf); st.dispose(); };
+}

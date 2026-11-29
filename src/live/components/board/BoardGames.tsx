@@ -43,7 +43,7 @@ const GAMES: { id: GameId; name: string; group: Group; text: string; teams: [num
     text: "Two arms locked on the table. Right answers push them your way; pin the other arm down to win." },
   { id: "shootout", name: "Penalty shootout", group: "Two teams, head to head", teams: [2, 2], icon: (p) => <Target {...p} />,
     rules: { qTime: { label: "Time per kick", def: 20 } },
-    text: "Same question for both: the shooter answering first scores, the keeper first saves. 5 kicks each, then sudden death." },
+    text: "The teams take turns to shoot. A right answer scores; a wrong one and the keeper catches it. 5 kicks each, then sudden death." },
   { id: "car", name: "Car race", group: "Two teams, head to head", teams: [2, 2], icon: (p) => <Car {...p} />,
     rules: { target: { label: "Length of the track", options: [8, 10, 12, 15, 20], def: 15 }, time: TIME(180) },
     text: "Right answers drive your car on; three in a row is a boost worth double. First across the line wins." },
