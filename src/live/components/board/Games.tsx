@@ -13,22 +13,24 @@ type Flash = "right" | "wrong" | null;
 
 /** Seconds left; calls onDone once at zero. 0 seconds means no timer. */
 function useCountdown(seconds: number, running: boolean, onDone: () => void, restart: unknown = null) {
-  const [left, setLeft] = useState(seconds);
+  // The time left belongs to one round (restart) and one length (seconds): a new round starts full
+  // in the very same render, so the last round's zero can never end the new one.
+  const [st, setSt] = useState({ k: restart, s: seconds, left: seconds });
+  const left = st.k === restart && st.s === seconds ? st.left : seconds;
   const done = useRef(onDone); done.current = onDone;
-  useEffect(() => setLeft(seconds), [seconds, restart]);
   // The interval only counts down; reaching zero is handled below, once, outside the state update.
   useEffect(() => {
     if (!seconds || !running) return;
-    const t = window.setInterval(() => setLeft((s) => Math.max(0, s - 1)), 1000);
+    const t = window.setInterval(() => setSt((p) => (p.k === restart && p.s === seconds
+      ? { ...p, left: Math.max(0, p.left - 1) } : { k: restart, s: seconds, left: seconds - 1 })), 1000);
     return () => window.clearInterval(t);
   }, [seconds, running, restart]);
-  const fired = useRef(false);
-  useEffect(() => { fired.current = false; }, [seconds, restart]);
+  const firedFor = useRef<unknown>(undefined);
   useEffect(() => {
     if (!seconds || !running) return;
-    if (left === 0) { if (!fired.current) { fired.current = true; done.current(); } }
+    if (left === 0) { if (firedFor.current !== restart) { firedFor.current = restart; done.current(); } }
     else if (left <= 5) getSound().effect("tick");
-  }, [left, seconds, running]);
+  }, [left, seconds, running, restart]);
   return left;
 }
 
