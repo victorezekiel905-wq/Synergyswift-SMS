@@ -137,6 +137,11 @@ export function BoardGames({ activities }: { activities: Act[] }) {
     setTeamCount(p.count);
     setS((x) => ({ ...x, teams: defaultTeams(8).map((t, i) => ({ ...t, name: p.names[i]?.trim() || t.name })) }));
   }, []);
+  // Fetch the 3D games' code while the teacher sets up, so a game opens at once.
+  useEffect(() => {
+    const t = window.setTimeout(() => { import("./three/scenes").catch(() => null); }, 1200);
+    return () => window.clearTimeout(t);
+  }, []);
   useEffect(() => {
     const on = () => setFull(Boolean(document.fullscreenElement));
     document.addEventListener("fullscreenchange", on);

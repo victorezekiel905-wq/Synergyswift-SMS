@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
 /**
  * The building blocks of the 3D board games: the stage (renderer, camera, light),
@@ -51,11 +52,14 @@ export const checkerTexture = (cols: number, rows: number) => canvasTexture(cols
 export type Stage = {
   renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; sun: THREE.DirectionalLight;
   hemi: THREE.HemisphereLight; dispose: () => void;
+  /** 1 is full detail; lower draws fewer pixels. */
+  setQuality: (q: number) => void;
 };
+
+const PIXEL_BUDGET = 1_600_000;
 
 export function makeStage(host: HTMLElement, fov = 40): Stage {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -79,28 +83,33 @@ export function makeStage(host: HTMLElement, fov = 40): Stage {
   const s = sun.shadow.camera; s.left = -14; s.right = 14; s.top = 14; s.bottom = -14; s.near = 1; s.far = 60;
   scene.add(sun, sun.target);
 
+  // Pixels drawn per frame are capped (a 4K panel would otherwise draw 3 million or more), and
+  // `quality` lowers them further on a slow panel. The picture is scaled up to fill the space.
+  let quality = 1;
   const size = () => {
     const w = Math.max(1, host.clientWidth), h = Math.max(1, host.clientHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75, Math.sqrt(PIXEL_BUDGET / (w * h))) * quality);
     renderer.setSize(w, h, false);
     camera.aspect = w / h; camera.updateProjectionMatrix();
   };
   size();
+  const setQuality = (q: number) => { quality = q; size(); };
   const ro = new ResizeObserver(size); ro.observe(host);
 
   const dispose = () => {
     ro.disconnect();
     scene.traverse((o) => {
       const m = o as THREE.Mesh;
-      m.geometry?.dispose();
+      if (m.geometry && !isShared(m.geometry)) m.geometry.dispose();
       const ms = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
-      for (const x of ms) { (x as THREE.MeshStandardMaterial).map?.dispose(); x.dispose(); }
+      for (const x of ms) { if (isShared(x)) continue; (x as THREE.MeshStandardMaterial).map?.dispose(); x.dispose(); }
     });
     (scene.background as THREE.Texture | null)?.dispose?.();
     renderer.dispose();
     renderer.forceContextLoss();
     renderer.domElement.remove();
   };
-  return { renderer, scene, camera, sun, hemi, dispose };
+  return { renderer, scene, camera, sun, hemi, dispose, setQuality };
 }
 
 // ---------------------------------------------------------------- a person
@@ -115,11 +124,31 @@ const zero = (): Pose => ({ lean: 0, side: 0, twist: 0, head: 0, shLx: 0, shLz: 
 
 const SKINS = ["#7a4a2a", "#8d5a34", "#5e3820", "#a16a3e", "#6b4026"];
 
+/** Shapes shared by every person (built once, drawn many times). */
+const capsules = new Map<string, THREE.CapsuleGeometry>();
 const capsule = (r: number, len: number, m: THREE.Material, y: number) => {
-  const mesh = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 4, 10), m);
+  const key = `${r}:${len}`;
+  if (!capsules.has(key)) capsules.set(key, new THREE.CapsuleGeometry(r, len, 4, 10));
+  const mesh = new THREE.Mesh(capsules.get(key)!, m);
   mesh.position.y = y;
   return mesh;
 };
+const GEO = (() => {
+  const skull = new THREE.SphereGeometry(0.115, 18, 14); skull.scale(0.95, 1.08, 1); skull.translate(0, 0.1, 0);
+  const nose = new THREE.SphereGeometry(0.022, 8, 6); nose.translate(0, 0.09, 0.11);
+  const eyeL = new THREE.SphereGeometry(0.014, 8, 6); eyeL.translate(0.04, 0.12, 0.1);
+  const eyeR = new THREE.SphereGeometry(0.014, 8, 6); eyeR.translate(-0.04, 0.12, 0.1);
+  return {
+    face: mergeGeometries([skull, nose])!, eyes: mergeGeometries([eyeL, eyeR])!,
+    cap: new THREE.SphereGeometry(0.118, 18, 8, 0, Math.PI * 2, 0, Math.PI * 0.45),
+    sleeve: new THREE.SphereGeometry(0.075, 12, 10), hand: new THREE.SphereGeometry(0.052, 10, 8),
+    glove: new THREE.SphereGeometry(0.1, 16, 12), foot: new THREE.BoxGeometry(0.1, 0.07, 0.25)
+  };
+})();
+const EYE = new THREE.MeshStandardMaterial({ color: "#0b0b0b", roughness: 0.5 });
+const SHARED = new Set<object>([...Object.values(GEO), EYE]);
+/** Shared shapes outlive a scene: dispose skips them. */
+export const isShared = (x: object) => SHARED.has(x) || [...capsules.values()].includes(x as THREE.CapsuleGeometry);
 
 /**
  * A person about 1.8 m tall, standing at the origin and facing +z. Angles follow
@@ -153,25 +182,25 @@ export class Person {
     const chest = capsule(0.19, 0.3, top, 0.33); chest.scale.set(1.12, 1, 0.72);
     const neck = capsule(0.055, 0.06, skin, 0.6);
     this.head.position.y = 0.66;
-    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.115, 20, 16), skin); skull.position.y = 0.1; skull.scale.set(0.95, 1.08, 1);
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.118, 20, 10, 0, Math.PI * 2, 0, Math.PI * 0.45), hair); cap.position.y = 0.115; cap.rotation.x = -0.25;
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), skin); nose.position.set(0, 0.09, 0.11);
-    const eyeM = mat("#0b0b0b");
-    const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 6), eyeM); eyeL.position.set(0.04, 0.12, 0.1);
-    const eyeR = eyeL.clone(); eyeR.position.x = -0.04;
-    this.head.add(skull, cap, nose, eyeL, eyeR);
+    // The head is three meshes (face with nose, hair, both eyes): fewer draws per frame.
+    const face = new THREE.Mesh(GEO.face, skin);
+    const cap = new THREE.Mesh(GEO.cap, hair); cap.position.y = 0.115; cap.rotation.x = -0.25;
+    const eyes = new THREE.Mesh(GEO.eyes, EYE);
+    this.head.add(face, cap, eyes);
     this.torso.add(chest, neck, this.head);
+    const small: THREE.Object3D[] = [neck, cap, eyes];
 
     const arm = (sh: THREE.Group, el: THREE.Group, x: number) => {
       sh.position.set(x, 0.53, 0);
-      const sleeve = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 10), top); sleeve.scale.set(1, 1.1, 1);
+      const sleeve = new THREE.Mesh(GEO.sleeve, top); sleeve.scale.set(1, 1.1, 1);
       sh.add(sleeve, capsule(0.052, 0.2, o.bare ? skin : this.shirt, -0.14), el);
       el.position.y = -0.29;
       el.add(capsule(0.046, 0.19, skin, -0.13));
       let hand: THREE.Mesh;
-      if (o.gloves) { this.gloves ??= mat(o.gloves, { roughness: 0.35 }); hand = new THREE.Mesh(new THREE.SphereGeometry(0.1, 16, 12), this.gloves); hand.scale.set(0.9, 1, 1.15); hand.position.y = -0.3; }
-      else { hand = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), skin); hand.position.y = -0.28; }
+      if (o.gloves) { this.gloves ??= mat(o.gloves, { roughness: 0.35 }); hand = new THREE.Mesh(GEO.glove, this.gloves); hand.scale.set(0.9, 1, 1.15); hand.position.y = -0.3; }
+      else { hand = new THREE.Mesh(GEO.hand, skin); hand.position.y = -0.28; small.push(hand); }
       el.add(hand);
+      small.push(sleeve);
       return hand;
     };
     this.handL = arm(this.shL, this.elL, 0.25);
@@ -184,13 +213,16 @@ export class Person {
       const short = capsule(0.088, 0.1, this.shorts, -0.08); hip.add(short);
       kn.position.y = -0.43;
       kn.add(capsule(0.062, 0.28, o.socks ? sock : skin, -0.2));
-      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.25), shoe); foot.position.set(0, -0.43, 0.05);
+      const foot = new THREE.Mesh(GEO.foot, shoe); foot.position.set(0, -0.43, 0.05);
       kn.add(foot);
+      small.push(short);
     };
     leg(this.hipL, this.knL, 0.1);
     leg(this.hipR, this.knR, -0.1);
     this.hips.add(this.hipL, this.hipR);
     shadowed(this.root);
+    // Small parts add nothing to the shadow but cost a draw each: only the body, arms and legs cast one.
+    for (const s of small) s.castShadow = false;
     this.apply();
   }
 
@@ -282,8 +314,9 @@ export function crowd(o: { x0: number; x1: number; z: number; rows: number; dir:
 }
 
 /** The crowd bobbing up and down; louder (higher) when `excite` is near 1. */
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _one = new THREE.Vector3(1, 1, 1);
 export function bounceCrowd(c: ReturnType<typeof crowd>, t: number, excite: number) {
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
+  const m = _m, q = _q, v = _v, one = _one;
   const { x0, sp, cols, rows, z, dir, y0 } = c.base;
   let i = 0;
   for (let r = 0; r < rows; r++) for (let k = 0; k < cols; k++, i++) {

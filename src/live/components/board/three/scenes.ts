@@ -18,7 +18,8 @@ export type ShootState = { colors: string[]; kicker: number; kick: Kick | null }
 export type BoxState = { colors: string[]; health: number[]; hit: { on: number; dmg: number; at: number } | null; ko: number | null };
 
 export type SceneName = "tug" | "car" | "shootout" | "boxing";
-type Update = (dt: number, state: unknown, t: number) => void;
+/** One step of the scene. `last` is the step just before drawing: work that only shows (the crowd) runs then. */
+type Update = (dt: number, state: unknown, t: number, last: boolean) => void;
 
 const since = (at: number) => (Date.now() - at) / 1000;
 
@@ -74,7 +75,7 @@ function tug(st: Stage): Update {
   let x = 0, v = 0, shuffle = 0;
   camera.position.set(0, 3.1, 9.6);
   const look = new THREE.Vector3(0, 1, 0);
-  return (dt, raw, t) => {
+  return (dt, raw, t, last) => {
     const s = raw as TugState;
     const tx = (s.pos * LINE) / Math.max(1, s.target);
     v += (45 * (tx - x) - 9 * v) * dt; x += v * dt;
@@ -113,7 +114,7 @@ function tug(st: Stage): Update {
       p.update(dt, 10);
     }
     rope.rotation.x = Math.sin(t * 13) * (Math.abs(v) > 0.05 ? 0.01 : 0.002);
-    bounceCrowd(fans, t, over ? 1 : pullAge < 1 ? 0.6 : 0.15);
+    if (last) bounceCrowd(fans, t, over ? 1 : pullAge < 1 ? 0.6 : 0.15);
     const camX = x * 0.45 + Math.sin(t * 0.25) * 0.4;
     // Far enough back that both teams fit, however narrow the view.
     const dist = Math.max(9.6, 4.6 / (Math.tan((camera.fov * Math.PI) / 360) * camera.aspect));
@@ -205,7 +206,7 @@ function race(st: Stage): Update {
   scene.add(cars[0]!.g, cars[1]!.g);
   camera.position.set(-7, 3.2, 0);
   const look = new THREE.Vector3();
-  return (dt, raw, t) => {
+  return (dt, raw, t, last) => {
     const s = raw as CarState;
     const over = s.winner !== undefined;
     cars.forEach((c, i) => {
@@ -231,7 +232,7 @@ function race(st: Stage): Update {
     look.set(Math.max(back + 6, front + 4), 0.4, wide ? -0.6 : 0);
     camera.lookAt(look);
     st.sun.position.set(mid + 8, 14, 9); st.sun.target.position.set(mid, 0, 0);
-    bounceCrowd(fans, t, over ? 1 : 0.35);
+    if (last) bounceCrowd(fans, t, over ? 1 : 0.35);
   };
 }
 
@@ -299,7 +300,7 @@ function shootout(st: Stage): Update {
   scene.add(kicker.root, keeper.root);
   const K0 = new THREE.Vector3(-0.85, 0, 13.3), K1 = new THREE.Vector3(-0.16, 0, 11.48);
   const hands = new THREE.Vector3(), h2 = new THREE.Vector3(), from = new THREE.Vector3(), to = new THREE.Vector3();
-  let last: Kick | null = null;
+  let prevKick: Kick | null = null;
 
   const reset = () => {
     kicker.root.position.copy(K0); kicker.root.rotation.y = Math.PI; kicker.tilt.rotation.set(0, 0, 0);
@@ -311,12 +312,12 @@ function shootout(st: Stage): Update {
   camera.position.set(0.35, 2.3, 19);
   const look = new THREE.Vector3(0, 1.0, 4);
 
-  return (dt, raw, t) => {
+  return (dt, raw, t, last) => {
     const s = raw as ShootState;
     kicker.shirt.color.set(s.colors[s.kicker] ?? "#888");
     keeper.shirt.color.set(s.colors[1 - s.kicker] ?? "#888");
     const k = s.kick;
-    if (k !== last) { if (!k) reset(); last = k; }
+    if (k !== prevKick) { if (!k) reset(); prevKick = k; }
     let excite = 0.15;
     if (!k) {
       // Waiting for the answer: the keeper sways on the line, the shooter stands over the ball.
@@ -391,7 +392,7 @@ function shootout(st: Stage): Update {
       if (fl > 0 && fl < 1) ball.rotation.x -= dt * 18;
     }
     if (!k) { kicker.update(dt, 8); keeper.update(dt, 8); kicker.root.position.y = 0; }
-    bounceCrowd(fans, t, excite);
+    if (last) bounceCrowd(fans, t, excite);
     // Behind the shooter; in to the goal as the ball flies. A narrow view stands further back.
     const zoom = k ? phase(since(k.at), 0.5, 1.3) : 0;
     const back = camera.aspect < 1.2 ? 1.6 : 0;
@@ -474,7 +475,7 @@ function boxing(st: Stage): Update {
   const look = new THREE.Vector3(0, RING_Y + 0.95, 0);
   let koPull = 0;
 
-  return (dt, raw, t) => {
+  return (dt, raw, t, last) => {
     const s = raw as BoxState;
     posts.forEach((pm, k) => pm.color.set(s.colors[k < 2 ? 0 : 1] ?? "#fff"));
     const hitAge = s.hit ? since(s.hit.at) : 99;
@@ -517,13 +518,13 @@ function boxing(st: Stage): Update {
     });
     if (s.hit && hitAge > 0.07 && hitAge < 0.38) {
       boxers[s.hit.on]!.head.getWorldPosition(headPos);
-      spark.position.copy(headPos).add(new THREE.Vector3(0, 0.1, 0.1));
+      spark.position.copy(headPos); spark.position.y += 0.1; spark.position.z += 0.1;
       const u = (hitAge - 0.07) / 0.31;
       spark.scale.setScalar(0.25 + u * (0.6 + (s.hit.dmg - 10) * 0.025));
       (spark.material as THREE.SpriteMaterial).opacity = 1 - u;
       spark.visible = true;
     } else spark.visible = false;
-    for (const c of sides) bounceCrowd(c, t, s.ko !== null ? 1 : hitAge < 1 ? 0.7 : 0.2);
+    if (last) for (const c of sides) bounceCrowd(c, t, s.ko !== null ? 1 : hitAge < 1 ? 0.7 : 0.2);
     // A slow swing round the ring; a little shake on every punch. Closer in a narrow view.
     const ang = Math.sin(t * 0.17) * 0.5;
     // On a knock-out, back off and turn to the boxer on the canvas.
@@ -538,36 +539,58 @@ function boxing(st: Stage): Update {
 
 const BUILD: Record<SceneName, (st: Stage) => Update> = { tug, car: race, shootout, boxing };
 
-/** Draws a scene into `host` until the returned function is called. Throws when WebGL is not available. */
-export function mount(host: HTMLElement, name: SceneName, get: () => unknown): () => void {
+/** A graphics "card" that is really the processor drawing: far too slow for these scenes. */
+function softwareOnly(st: Stage) {
+  try { if (localStorage.getItem("ss-board-3d-force") === "1") return false; } catch { /* storage off */ }
+  const gl = st.renderer.getContext();
+  const info = gl.getExtension("WEBGL_debug_renderer_info");
+  const name = String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+  return /swiftshader|llvmpipe|softpipe|software|basic render/i.test(name);
+}
+
+/**
+ * Draws a scene into `host` until the returned function is called. Throws when WebGL is not
+ * available or only drawn in software. Calls `tooSlow` if the panel cannot keep up even at the
+ * lowest detail, so the game can go back to the flat drawing.
+ */
+export function mount(host: HTMLElement, name: SceneName, get: () => unknown, tooSlow: () => void = () => {}): () => void {
   const st = makeStage(host);
+  if (softwareOnly(st)) { st.dispose(); throw new Error("WebGL is drawn in software on this device"); }
   const update = BUILD[name](st);
-  let raf = 0, last = performance.now(), alive = true, since0 = performance.now(), count = 0, level = 0;
+  const start = performance.now();
+  let raf = 0, last = start, alive = true, level = 0, spent = 0, frames = 0, windowStart = start + 1200;
   const loop = (now: number) => {
     if (!alive) return;
     // A frame's timestamp can be a little before `last` (it is when the frame began): never step backwards.
+    const gap = Math.max(0, now - last); last = Math.max(last, now);
     // Slow panels draw few frames: the movement keeps real time in small steps (up to a quarter second).
-    let dt = Math.max(0, Math.min(0.25, (now - last) / 1000)); last = Math.max(last, now);
+    let dt = Math.min(0.25, gap / 1000);
     const state = get();
-    while (dt > 0.034) { update(0.033, state, now / 1000 - dt); dt -= 0.033; }
-    update(dt, state, now / 1000);
-    // A slow panel: first draw fewer pixels, then drop the shadows.
-    count++;
-    if (now - since0 > 2500) {
-      if (count * 1000 / (now - since0) < 24 && level < 2) {
+    while (dt > 0.034) { update(0.033, state, now / 1000 - dt, false); dt -= 0.033; }
+    update(dt, state, now / 1000, true);
+    st.renderer.render(st.scene, st.camera);
+    // Keep it smooth. Every 2 seconds: below about 45 frames a second, step down (fewer pixels, then
+    // no shadows, then fewer pixels again); still under 20 at the lowest step, give up on 3D. Never
+    // back up, so it does not flicker between levels. Pauses (a hidden tab) and the first moments
+    // while the scene starts are not counted.
+    if (now > windowStart && gap < 1000) { spent += gap; frames++; }
+    if (now - windowStart > 2000 && frames >= 4) {
+      const ms = spent / frames;
+      // Hopeless (under about 12 frames a second): go straight back to the flat drawing.
+      if (ms > 80) { alive = false; tooSlow(); return; }
+      if (ms > 22 && level < 3) {
         level++;
-        if (level === 1) st.renderer.setPixelRatio(1);
-        else {
+        if (level === 1) st.setQuality(0.8);
+        else if (level === 2) {
           st.renderer.shadowMap.enabled = false;
           st.scene.traverse((o) => { const m = (o as THREE.Mesh).material; if (m) (Array.isArray(m) ? m : [m]).forEach((x) => (x.needsUpdate = true)); });
-        }
-      }
-      since0 = now; count = 0;
+        } else st.setQuality(0.62);
+      } else if (ms > 50 && level >= 3) { alive = false; tooSlow(); return; }
+      spent = 0; frames = 0; windowStart = now;
     }
-    st.renderer.render(st.scene, st.camera);
     raf = requestAnimationFrame(loop);
   };
-  update(0.016, get(), performance.now() / 1000);
+  update(0.016, get(), performance.now() / 1000, true);
   st.renderer.render(st.scene, st.camera);
   raf = requestAnimationFrame(loop);
   return () => { alive = false; cancelAnimationFrame(raf); st.dispose(); };
