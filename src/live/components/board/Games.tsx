@@ -50,7 +50,7 @@ export function useTeamQuestions(decks: Deck[]) {
       setFlash((f) => f.map((x, j) => (j === i ? null : x)));
       setQs((q) => q.map((x, j) => (j === i ? decks[i]!.next() : x)));
       shownAt.current[i] = Date.now();
-    }, right ? 450 : 1200);
+    }, right ? 250 : 700);
   }, [decks]);
   /** Seconds since team i's question appeared. */
   const secondsOn = (i: number) => (Date.now() - (shownAt.current[i] ?? Date.now())) / 1000;
@@ -331,7 +331,7 @@ export function SquareCapture({ teams, deck, onEnd }: { teams: Team[]; deck: Dec
       const r = captureResult(next, size, teams.length);
       if (r) { getSound().effect("fanfare"); onEnd(r); return; }
       setTurn((x) => (x + 1) % teams.length);
-    }, right ? 600 : 1300);
+    }, right ? 350 : 800);
   };
   return (
     <div className="grid h-full min-h-0 grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] gap-4">

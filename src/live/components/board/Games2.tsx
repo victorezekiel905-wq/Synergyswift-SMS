@@ -193,7 +193,7 @@ export function PenaltyShootout({ teams, decks, onEnd, seconds }: Props & { seco
       const s = shootout(next);
       if (s.over) { finish({ winners: [s.winner!], scores: s.score, note: s.suddenDeath ? "Sudden death" : `${s.score[0]} – ${s.score[1]}` }); return; }
       setQ(decks[s.next]!.next()); settled.current = false;
-    }, 2500);
+    }, 2200);
   };
   const left = useCountdown(seconds, !over && !shot, () => settle(false, "Too slow: SAVED!"), kicks.length);
   const onAnswer = (i: number, right: boolean) => {
@@ -416,7 +416,7 @@ export function Territory({ teams, decks, onEnd, rounds }: Props & { rounds: num
       if (picked.got + 1 < need) { setPicked({ ...picked, got: picked.got + 1 }); setQ({ ...decks[0]!.next() }); setFlash(null); return; }
       const next = cells.map((c, k) => (k === picked.cell ? turn : c));
       setCells(next); endTurn(next);
-    }, right ? 600 : 1300);
+    }, right ? 350 : 800);
   };
   const t = teams[turn]!;
   const homesAt = new Set(startMap(teams.length).flatMap((c, k) => (c === null ? [] : [k])));
@@ -562,7 +562,7 @@ export function BombDefuse({ teams, decks, onEnd }: Props) {
           if (nextAlive.filter(Boolean).length <= 1) { finish({ winners: nextAlive.flatMap((x, j) => (x ? [j] : [])), note: "Last team standing" }); return; }
           fuse.current = fuseSeconds() * 1000; setLow(false);
           setHolder(nextIn(nextAlive, h)); setQ({ ...decks[0]!.next() });
-        }, 2000);
+        }, 1500);
       }
     }, 100);
     return () => window.clearInterval(t);
@@ -578,7 +578,7 @@ export function BombDefuse({ teams, decks, onEnd }: Props) {
       if (boom !== null || fuse.current <= 0) return;
       if (right) { setWires((w) => w.map((x, j) => (j === holder ? x + 1 : x))); setHolder(nextIn(state.current.alive, holder)); }
       setQ({ ...decks[0]!.next() });
-    }, right ? 450 : 900);
+    }, right ? 250 : 600);
   };
   const t = teams[holder]!;
   return (
