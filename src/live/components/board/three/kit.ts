@@ -147,6 +147,8 @@ const GEO = (() => {
 })();
 const EYE = new THREE.MeshStandardMaterial({ color: "#0b0b0b", roughness: 0.5 });
 const SHARED = new Set<object>([...Object.values(GEO), EYE]);
+/** Marks shapes and materials built once for every scene, so dispose leaves them. */
+export const share = (...xs: object[]) => { for (const x of xs) SHARED.add(x); };
 /** Shared shapes outlive a scene: dispose skips them. */
 export const isShared = (x: object) => SHARED.has(x) || [...capsules.values()].includes(x as THREE.CapsuleGeometry);
 

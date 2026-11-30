@@ -44,9 +44,9 @@ const GAMES: { id: GameId; name: string; group: Group; text: string; teams: [num
   { id: "shootout", name: "Penalty shootout", group: "Two teams, head to head", teams: [2, 2], icon: (p) => <Target {...p} />,
     rules: { qTime: { label: "Time per kick", def: 10 } },
     text: "The teams take turns to shoot. A right answer scores; a wrong one and the keeper catches it. 5 kicks each, then sudden death." },
-  { id: "car", name: "Car race", group: "Two teams, head to head", teams: [2, 2], icon: (p) => <Car {...p} />,
+  { id: "car", name: "Car race", group: "Many teams at once", teams: [2, 4], icon: (p) => <Car {...p} />,
     rules: { target: { label: "Length of the track", options: [8, 10, 12, 15, 20], def: 15 }, time: TIME(120) },
-    text: "Right answers drive your car on; three in a row is a boost worth double. First across the line wins." },
+    text: "Up to 4 cars racing. Every right answer is a burst of speed to overtake; three in a row is a double boost. First across the line wins." },
   { id: "boxing", name: "Boxing match", group: "Two teams, head to head", teams: [2, 2], icon: (p) => <Swords {...p} />,
     rules: { time: TIME(120) },
     text: "Each right answer is a punch; fast answers and combos hit harder. Knock the other team out." },
@@ -94,7 +94,7 @@ export function PlayGame({ id, teams, decks, target, seconds, rounds, qSeconds, 
     case "tug": return <TugOfWar teams={two} decks={d2} target={target} seconds={seconds} onEnd={onEnd} />;
     case "arm": return <TugOfWar teams={two} decks={d2} target={target} seconds={seconds} onEnd={onEnd} skin="arm" />;
     case "shootout": return <PenaltyShootout teams={two} decks={d2} seconds={qSeconds} onEnd={onEnd} />;
-    case "car": return <CarRace teams={two} decks={d2} target={target} seconds={seconds} onEnd={onEnd} />;
+    case "car": return <CarRace teams={teams.slice(0, 4)} decks={decks.slice(0, 4)} target={target} seconds={seconds} onEnd={onEnd} />;
     case "boxing": return <Boxing teams={two} decks={d2} seconds={seconds} onEnd={onEnd} />;
     case "race": return <TeamRace teams={teams} decks={decks} target={target} seconds={seconds} onEnd={onEnd} />;
     case "balloon": return <BalloonPop teams={teams} decks={decks} target={target} seconds={seconds} onEnd={onEnd} />;

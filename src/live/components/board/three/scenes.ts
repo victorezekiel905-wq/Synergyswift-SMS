@@ -1,7 +1,8 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {
   bounceCrowd, canvasTexture, checkerTexture, cheerPose, clamp01, crowd, damp, forest, grassTexture, lerp, makeStage, mat, paint, Person, phase,
-  runPose, shadowed, skyTexture, type Stage
+  runPose, shadowed, share, skyTexture, type Stage
 } from "./kit";
 
 /**
@@ -127,112 +128,172 @@ function tug(st: Stage): Update {
 
 // ---------------------------------------------------------------- car race
 
-const TRACK = 70;
+/** A box geometry moved into place, ready to merge. */
+const boxAt = (w: number, h: number, d: number, x: number, y: number, z: number) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+/** The car's shapes, built once and shared by every car: one mesh per material. */
+let CAR: { paint: THREE.BufferGeometry; dark: THREE.BufferGeometry; glass: THREE.BufferGeometry; white: THREE.BufferGeometry; light: THREE.BufferGeometry; wheel: THREE.BufferGeometry; hub: THREE.BufferGeometry; flame: THREE.BufferGeometry; mats: Record<string, THREE.Material> } | null = null;
+function carParts() {
+  if (CAR) return CAR;
+  const tyre = new THREE.CylinderGeometry(0.3, 0.3, 0.24, 18).rotateX(Math.PI / 2);
+  const hub = mergeGeometries([new THREE.CylinderGeometry(0.15, 0.15, 0.25, 10).rotateX(Math.PI / 2), new THREE.BoxGeometry(0.26, 0.05, 0.26)])!;
+  CAR = {
+    paint: mergeGeometries([boxAt(2.3, 0.34, 1.02, 0, 0.42, 0), boxAt(0.6, 0.22, 0.96, 1.32, 0.36, 0), boxAt(0.85, 0.06, 0.82, -0.2, 0.95, 0)])!,
+    dark: mergeGeometries([boxAt(0.28, 0.05, 1.12, -1.12, 0.86, 0), boxAt(0.08, 0.24, 0.6, -1.1, 0.7, 0)])!,
+    glass: boxAt(1.05, 0.34, 0.86, -0.15, 0.76, 0),
+    white: boxAt(2.32, 0.02, 0.22, 0, 0.6, 0),
+    light: mergeGeometries([boxAt(0.05, 0.08, 0.2, 1.62, 0.4, 0.32), boxAt(0.05, 0.08, 0.2, 1.62, 0.4, -0.32)])!,
+    wheel: tyre, hub,
+    flame: new THREE.ConeGeometry(0.11, 0.7, 10).rotateZ(Math.PI / 2),
+    mats: {
+      dark: mat("#0f172a", { roughness: 0.4 }), glass: mat("#1e3a5f", { roughness: 0.1, metalness: 0.6 }), white: mat("#f8fafc"),
+      light: mat("#fffbe6", { emissive: "#fff1a8", emissiveIntensity: 0.8 }), tyre: mat("#111111", { roughness: 0.9 }), hub: mat("#cbd5e1", { metalness: 0.7, roughness: 0.3 })
+    }
+  };
+  share(...Object.values(CAR).filter((x) => x instanceof THREE.BufferGeometry), ...Object.values(CAR.mats));
+  return CAR;
+}
 
 function car(color: string) {
+  const P = carParts();
   const g = new THREE.Group();
   const body = new THREE.Group();
   g.add(body);
   const paintM = mat(color, { roughness: 0.28, metalness: 0.45 });
-  const dark = mat("#0f172a", { roughness: 0.4 }), glass = mat("#1e3a5f", { roughness: 0.1, metalness: 0.6 });
-  const lower = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.34, 1.02), paintM); lower.position.y = 0.42;
-  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.22, 0.96), paintM); nose.position.set(1.32, 0.36, 0);
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.34, 0.86), glass); cabin.position.set(-0.15, 0.76, 0);
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.06, 0.82), paintM); roof.position.set(-0.2, 0.95, 0);
-  const wing = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 1.12), dark); wing.position.set(-1.12, 0.86, 0);
-  const strut = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.24, 0.6), dark); strut.position.set(-1.1, 0.7, 0);
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.32, 0.02, 0.22), mat("#f8fafc")); stripe.position.y = 0.6;
-  const light = mat("#fffbe6", { emissive: "#fff1a8", emissiveIntensity: 0.8 });
-  const hl1 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.08, 0.2), light); hl1.position.set(1.62, 0.4, 0.32);
-  const hl2 = hl1.clone(); hl2.position.z = -0.32;
-  body.add(lower, nose, cabin, roof, wing, strut, stripe, hl1, hl2);
+  // Only the painted shell casts a shadow: enough for the shape on the road, at a fraction of the draws.
+  const shell = new THREE.Mesh(P.paint, paintM); shell.castShadow = true;
+  body.add(shell, new THREE.Mesh(P.dark, P.mats.dark!), new THREE.Mesh(P.glass, P.mats.glass!), new THREE.Mesh(P.white, P.mats.white!), new THREE.Mesh(P.light, P.mats.light!));
   const wheels: THREE.Group[] = [];
-  const tyre = new THREE.CylinderGeometry(0.3, 0.3, 0.24, 18), hub = new THREE.CylinderGeometry(0.15, 0.15, 0.25, 10);
   for (const [wx, wz] of [[0.78, 0.52], [0.78, -0.52], [-0.78, 0.52], [-0.78, -0.52]] as const) {
     const spin = new THREE.Group(); spin.position.set(wx, 0.3, wz);
-    const t = new THREE.Mesh(tyre, mat("#111111", { roughness: 0.9 })); t.rotation.x = Math.PI / 2;
-    const h = new THREE.Mesh(hub, mat("#cbd5e1", { metalness: 0.7, roughness: 0.3 })); h.rotation.x = Math.PI / 2;
-    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.05, 0.26), mat("#64748b")); spoke.position.z = 0;
-    spin.add(t, h, spoke);
+    spin.add(new THREE.Mesh(P.wheel, P.mats.tyre!), new THREE.Mesh(P.hub, P.mats.hub!));
     g.add(spin); wheels.push(spin);
   }
   const flameM = new THREE.MeshBasicMaterial({ color: "#ff8a1f", transparent: true, opacity: 0.9 });
-  const flames = [0.22, -0.22].map((z) => { const f = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.7, 10), flameM); f.rotation.z = Math.PI / 2; f.position.set(-1.5, 0.38, z); f.visible = false; g.add(f); return f; });
-  shadowed(g);
-  flames.forEach((f) => (f.castShadow = false));
+  const flames = [0.22, -0.22].map((z) => { const f = new THREE.Mesh(P.flame, flameM); f.position.set(-1.5, 0.38, z); f.visible = false; g.add(f); return f; });
   return { g, body, wheels, paint: paintM, flames, x: 0, v: 0 };
 }
+
+/**
+ * The cars are always driving. The scene is drawn in the frame of the pack: the road,
+ * kerbs and trees stream past at cruising speed, and each car sits STEP metres ahead
+ * for every point its team has over the pack. A right answer is a burst of speed that
+ * carries the car past the others; the finish line comes into view as the leader nears it.
+ */
+const STEP = 3.4, CRUISE = 13, PERIOD = 64, LANES = [3.6, 1.2, -1.2, -3.6];
+/** Lane z for car i of n: two cars share the middle lanes. */
+const laneZ = (i: number, n: number) => LANES[n <= 2 ? i + 1 : i] ?? 0;
 
 function race(st: Stage): Update {
   const { scene, camera } = st;
   scene.background = skyTexture("#5aa9ec", "#e6f4ff");
   scene.fog = new THREE.Fog("#dcecf8", 45, 140);
-  ground(st, 320, 200, TRACK / 2, 0, 20, [12, 8]);
+  const grass = ground(st, 400, 200, 60, 0, 20, [15, 8]);
+  const grassTex = grass.material.map as THREE.Texture;
+  // Four lanes: edge lines and dashed lane lines are in the texture, so the road scrolls by its offset.
   const roadTex = canvasTexture(256, 256, (g) => {
     g.fillStyle = "#3a3f47"; g.fillRect(0, 0, 256, 256);
     for (let i = 0; i < 3000; i++) { g.fillStyle = `rgba(255,255,255,${Math.random() * 0.06})`; g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2); }
-  }, [40, 3]);
-  const road = new THREE.Mesh(new THREE.PlaneGeometry(TRACK + 120, 7.2), mat("#ffffff", { map: roadTex, roughness: 0.92 }));
-  road.rotation.x = -Math.PI / 2; road.position.set(TRACK / 2, 0.005, 0); road.receiveShadow = true;
-  scene.add(road, paint(TRACK + 120, 0.14, TRACK / 2, 3.3), paint(TRACK + 120, 0.14, TRACK / 2, -3.3), paint(0.4, 7.2, 0, 0));
-  for (let x = -40; x < TRACK + 70; x += 4) scene.add(paint(2, 0.14, x, 0));
-  const kerb = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.08, 0.5), mat("#ffffff"), 2 * (TRACK + 120));
-  let k = 0;
+    g.fillStyle = "#f1f5f9";
+    for (const v of [0.03, 0.97]) g.fillRect(0, v * 256 - 2, 256, 4);
+    for (const v of [0.26, 0.5, 0.74]) g.fillRect(0, v * 256 - 1.5, 128, 3);
+  }, [400 / 4, 1]);
+  const road = new THREE.Mesh(new THREE.PlaneGeometry(400, 10), mat("#ffffff", { map: roadTex, roughness: 0.92 }));
+  road.rotation.x = -Math.PI / 2; road.position.set(60, 0.005, 0); road.receiveShadow = true;
+  scene.add(road);
+
+  // Scenery that repeats every PERIOD metres: kerbs and trees, moved back and wrapped.
+  const scroll = new THREE.Group();
+  const span = 5 * PERIOD, x0 = -PERIOD;
+  const kerb = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.08, 0.5), mat("#ffffff"), 2 * span);
   const m4 = new THREE.Matrix4();
-  for (const z of [3.85, -3.85]) for (let i = 0; i < TRACK + 120; i++, k++) {
-    kerb.setMatrixAt(k, m4.makeTranslation(-50 + i, 0.04, z));
+  let k = 0;
+  for (const z of [5.25, -5.25]) for (let i = 0; i < span; i++, k++) {
+    kerb.setMatrixAt(k, m4.makeTranslation(x0 + i + 0.5, 0.04, z));
     kerb.setColorAt(k, new THREE.Color(i % 2 ? "#dc2626" : "#f8fafc"));
   }
   kerb.receiveShadow = true;
-  scene.add(kerb);
-  const finish = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 7.2), mat("#ffffff", { map: checkerTexture(4, 16) }));
-  finish.rotation.x = -Math.PI / 2; finish.position.set(TRACK, 0.013, 0);
-  scene.add(finish);
-  const gantry = (x: number, banner: THREE.Material) => {
+  const one: [number, number, number][] = [];
+  for (let x = 0; x < PERIOD; x += 3.2) { one.push([x + Math.random() * 2, 12 + Math.random() * 12, 0.8 + Math.random() * 0.9]); one.push([x + Math.random() * 2, -18 - Math.random() * 10, 0.9 + Math.random() * 0.9]); }
+  const spots: [number, number, number][] = [];
+  for (let p = 0; p < 5; p++) for (const [x, z, s] of one) spots.push([x0 + p * PERIOD + x, z, s]);
+  scroll.add(kerb, forest(spots));
+  scene.add(scroll);
+
+  const gantry = (banner: THREE.Material) => {
     const g = new THREE.Group();
-    for (const z of [4.4, -4.4]) { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 4.6, 10), mat("#94a3b8", { metalness: 0.5 })); p.position.set(x, 2.3, z); g.add(p); }
-    const b = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.9, 9), banner); b.position.set(x, 4.4, 0); g.add(b);
+    for (const z of [5.7, -5.7]) { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 4.6, 10), mat("#94a3b8", { metalness: 0.5 })); p.position.set(0, 2.3, z); g.add(p); }
+    const b = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.9, 11.6), banner); b.position.set(0, 4.4, 0); g.add(b);
     return shadowed(g);
   };
-  scene.add(gantry(TRACK, mat("#ffffff", { map: checkerTexture(2, 20) })), gantry(0, mat("#1d4ed8")));
-  const spots: [number, number, number][] = [];
-  for (let x = -40; x < TRACK + 60; x += 3.2) { spots.push([x + Math.random() * 2, 10 + Math.random() * 12, 0.8 + Math.random() * 0.9]); spots.push([x + Math.random() * 2, -16 - Math.random() * 10, 0.9 + Math.random() * 0.9]); }
-  scene.add(forest(spots));
-  const fans = crowd({ x0: 8, x1: TRACK + 8, z: -6.2, rows: 3, dir: -1, spacing: 0.7 });
-  scene.add(fans.group);
+  // The start gantry is left behind; the finish (line, gantry and a grandstand) comes to meet the leader.
+  const start = gantry(mat("#1d4ed8"));
+  const finish = new THREE.Group();
+  const line = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 10), mat("#ffffff", { map: checkerTexture(4, 20) }));
+  line.rotation.x = -Math.PI / 2; line.position.y = 0.013;
+  const fans = crowd({ x0: -34, x1: 8, z: -7.4, rows: 3, dir: -1, spacing: 0.7 });
+  finish.add(line, gantry(mat("#ffffff", { map: checkerTexture(2, 24) })), fans.group);
+  scene.add(start, finish);
 
-  const cars = [car("#888"), car("#888")];
-  cars[0]!.g.position.z = 1.65; cars[1]!.g.position.z = -1.65;
-  scene.add(cars[0]!.g, cars[1]!.g);
+  const cars = [0, 1, 2, 3].map(() => car("#888"));
+  for (const c of cars) scene.add(c.g);
   camera.position.set(-7, 3.2, 0);
   const look = new THREE.Vector3();
+  let ref = 0, odo = 0, speed = CRUISE, n = 0, fx = 200, endCam: number | null = null;
   return (dt, raw, t, last) => {
     const s = raw as CarState;
     const over = s.winner !== undefined;
-    cars.forEach((c, i) => {
+    if (n !== s.colors.length) {
+      n = Math.min(4, s.colors.length);
+      cars.forEach((c, i) => { c.g.visible = i < n; c.g.position.z = laneZ(i, n); c.x = 0; c.v = 0; });
+    }
+    const pos = s.pos.slice(0, n).map((p) => Math.min(s.target, p));
+    // The pack frame follows the car at the back, so the cars stay near the camera.
+    const prevRef = ref;
+    ref = damp(ref, Math.min(...pos), 0.9, dt);
+    speed = damp(speed, over ? 0 : CRUISE, over ? 0.7 : 2, dt);
+    odo += speed * dt + (ref - prevRef) * STEP;
+    const wrap = odo % PERIOD;
+    scroll.position.x = -wrap;
+    roadTex.offset.x = (odo / 4) % 1;
+    grassTex.offset.x = (odo / (400 / 15)) % 1;
+    start.position.x = 1.5 - odo; start.visible = start.position.x > -80;
+    // The leader crosses the line when its team reaches the target.
+    const lead = Math.max(...pos);
+    fx = over ? fx : damp(fx, (s.target - ref) * STEP + 2.3, 2.5, dt);
+    finish.position.x = fx;
+    finish.visible = fx < 160;
+
+    for (let i = 0; i < n; i++) {
+      const c = cars[i]!;
       c.paint.color.set(s.colors[i] ?? "#888");
       const boosting = s.boost[i] != null && since(s.boost[i]!) < 1.3;
-      const tx = over && s.winner === i ? TRACK + 14 : (Math.min(s.target, s.pos[i] ?? 0) / Math.max(1, s.target)) * TRACK;
-      const a = Math.max(-14, Math.min(boosting ? 26 : 15, (tx - c.x) * 4.2 - c.v * 3));
+      const jostle = over ? 0 : Math.sin(t * 0.7 + i * 2.1) * 0.35;
+      const tx = (pos[i]! - ref) * STEP + jostle + (over && s.winner === i ? 7 : 0);
+      const a = Math.max(-12, Math.min(boosting ? 30 : 18, (tx - c.x) * 4.2 - c.v * 3));
       c.v += a * dt; c.x += c.v * dt;
       c.g.position.x = c.x;
-      for (const w of c.wheels) w.rotation.z -= (c.v * dt) / 0.3;
+      // A quick steer out and back as a car surges past.
+      c.g.rotation.y = damp(c.g.rotation.y, Math.max(-0.06, Math.min(0.06, c.v * 0.012)) * (laneZ(i, n) >= 0 ? 1 : -1), 6, dt);
+      for (const w of c.wheels) w.rotation.z -= ((speed + c.v) * dt) / 0.3;
       c.body.rotation.z = damp(c.body.rotation.z, Math.max(-0.05, Math.min(0.05, a * 0.004)), 8, dt);
-      c.body.position.y = Math.sin(t * 42 + i) * 0.006 + Math.sin(c.x * 3) * 0.004 * Math.min(1, Math.abs(c.v));
+      c.body.position.y = Math.sin(t * 42 + i) * 0.006 + Math.sin(odo * 3 + i) * 0.004 * Math.min(1, speed + Math.abs(c.v));
       c.flames.forEach((f, j) => { f.visible = boosting; f.scale.set(1, 0.7 + Math.random() * 0.8, 1); f.position.x = -1.5 - f.scale.y * 0.25; (f.material as THREE.MeshBasicMaterial).color.setHSL(0.07 + Math.random() * 0.05, 1, 0.55 + j * 0.02); });
-    });
+    }
     // A chase camera behind the car at the back, looking down the track at the leader.
-    const xs = cars.map((c) => c.x);
+    const xs = cars.slice(0, n).map((c) => c.x);
     const back = Math.min(...xs), front = Math.max(...xs), mid = (back + front) / 2;
     const wide = camera.aspect > 1.2;
     // Never so far back that the leader is a dot: a car far behind drops out of view.
-    camera.position.x = damp(camera.position.x, Math.max(back - (wide ? 5.5 : 7), front - 20), 3, dt);
-    camera.position.y = damp(camera.position.y, wide ? 2.6 : 3.2, 3, dt);
-    camera.position.z = damp(camera.position.z, wide ? 3 : 0, 3, dt);
-    look.set(Math.max(back + 6, front + 4), 0.4, wide ? -0.6 : 0);
+    // At the end it holds where it is, to watch the winner cross the line with the others behind.
+    if (!over) endCam = null;
+    else endCam ??= Math.min(fx - 9, camera.position.x);
+    camera.position.x = damp(camera.position.x, endCam ?? Math.max(back - (wide ? 8.5 : 8), front - 22), 3, dt);
+    camera.position.y = damp(camera.position.y, wide ? 3.5 : 3.8, 3, dt);
+    camera.position.z = damp(camera.position.z, wide ? 3.6 : 0, 3, dt);
+    look.set(over ? Math.min(front + 4, fx + 6) : Math.max(back + 8, front + 4), 0, wide ? -0.8 : 0);
     camera.lookAt(look);
     st.sun.position.set(mid + 8, 14, 9); st.sun.target.position.set(mid, 0, 0);
-    if (last) bounceCrowd(fans, t, over ? 1 : 0.35);
+    if (last && finish.visible) bounceCrowd(fans, t, over ? 1 : 0.2 + 0.8 * clamp01((lead - s.target + 4) / 4));
   };
 }
 

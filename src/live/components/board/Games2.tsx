@@ -58,11 +58,12 @@ function Car({ color }: { color: string }) {
 }
 
 export function CarRace({ teams, decks, onEnd, target, seconds }: Props & { target: number; seconds: number }) {
+  const n = teams.length;
   const { qs, flash, answer } = useTeamQuestions(decks);
   const { over, finish, winner } = useFinish(onEnd, 2200);
-  const [pos, setPos] = useState([0, 0]);
-  const [boost, setBoost] = useState<(number | null)[]>([null, null]);
-  const posRef = useRef([0, 0]), streak = useRef([0, 0]);
+  const [pos, setPos] = useState(() => teams.map(() => 0));
+  const [boost, setBoost] = useState<(number | null)[]>(() => teams.map(() => null));
+  const posRef = useRef(teams.map(() => 0)), streak = useRef(teams.map(() => 0));
   const left = useCountdown(seconds, !over, () => finish({ winners: leaders(posRef.current), scores: posRef.current, note: "Time up" }));
   const onAnswer = (i: number, right: boolean) => {
     if (over) return;
@@ -75,18 +76,13 @@ export function CarRace({ teams, decks, onEnd, target, seconds }: Props & { targ
     posRef.current = next; setPos(next);
     if (next[i]! >= target) finish({ winners: [i], scores: next });
   };
-  return (
-    <Versus teams={teams} qs={qs} flash={flash} over={over} onAnswer={onAnswer}>
-      <div className="flex w-full items-center justify-between font-display text-lg font-bold">
-        <span style={{ color: teams[0]!.color }}>{teams[0]!.name} {pos[0]}/{target}</span>
-        <Clock left={left} seconds={seconds} />
-        <span style={{ color: teams[1]!.color }}>{teams[1]!.name} {pos[1]}/{target}</span>
-      </div>
-      <Stage3D scene="car" className="min-h-[220px] flex-1" label={`${teams[0]!.name} ${pos[0]} of ${target}, ${teams[1]!.name} ${pos[1]} of ${target}`}
+  const track = (
+    <>
+      <Stage3D scene="car" className="min-h-[220px] flex-1" label={teams.map((t, i) => `${t.name} ${pos[i]} of ${target}`).join(", ")}
         state={{ pos, target, colors: teams.map((t) => t.color), boost, winner } satisfies CarState}
-        fallback={<div className="w-full space-y-3 rounded-2xl bg-slate-700 p-3">
+        fallback={<div className={cn("w-full rounded-2xl bg-slate-700 p-3", n > 2 ? "space-y-2" : "space-y-3")}>
         {teams.map((t, i) => (
-          <div key={i} className="relative h-16 rounded-xl border-y-4 border-dashed border-white/40 bg-slate-600">
+          <div key={i} className={cn("relative rounded-xl border-y-4 border-dashed border-white/40 bg-slate-600", n > 2 ? "h-14" : "h-16")}>
             <div className="absolute inset-y-0 right-2 w-3 bg-[repeating-linear-gradient(0deg,#fff_0_8px,#0f172a_8px_16px)]" aria-hidden />
             <div className="absolute top-1/2 -translate-y-1/2 transition-[left] duration-500 ease-out" style={{ left: `calc(${(pos[i]! / target) * 100}% - ${(pos[i]! / target) * 104}px)` }}>
               <Car color={t.color} />
@@ -96,8 +92,26 @@ export function CarRace({ teams, decks, onEnd, target, seconds }: Props & { targ
           </div>
         ))}
       </div>} />
-      <Note>Every right answer moves your car. Three right in a row is a boost worth double. First across the line wins.</Note>
+      <Note>Every right answer is a burst of speed past the others. Three right in a row is a boost worth double. First across the line wins.</Note>
+    </>
+  );
+  const scores = teams.map((t, i) => <span key={i} style={{ color: t.color }}>{t.name} {pos[i]}/{target}</span>);
+  if (n === 2) return (
+    <Versus teams={teams} qs={qs} flash={flash} over={over} onAnswer={onAnswer}>
+      <div className="flex w-full items-center justify-between font-display text-lg font-bold">{scores[0]}<Clock left={left} seconds={seconds} />{scores[1]}</div>
+      {track}
     </Versus>
+  );
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-3">
+      <div className="flex min-h-0 flex-[1.4] flex-col items-center gap-2 rounded-2xl bg-gradient-to-b from-sky-100 to-emerald-50 p-3">
+        <div className="flex w-full flex-wrap items-center justify-between gap-x-4 font-display text-lg font-bold">{scores}<Clock left={left} seconds={seconds} /></div>
+        {track}
+      </div>
+      <div className={cn("grid min-h-0 flex-1 gap-3", padGrid(n))}>
+        {teams.map((t, i) => <AnswerPad key={i} team={t} q={qs[i]!} flash={flash[i]} disabled={over} compact onAnswer={(r) => onAnswer(i, r)} />)}
+      </div>
+    </div>
   );
 }
 
