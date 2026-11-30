@@ -36,28 +36,28 @@ function RopeIcon({ className }: { className?: string }) {
 const TIME = (def: number, required = false) => ({ def, required });
 const GAMES: { id: GameId; name: string; group: Group; text: string; teams: [number, number]; rules: Rules; icon: (p: { className?: string }) => React.ReactNode }[] = [
   { id: "tug", name: "Tug of war", group: "Two teams, head to head", teams: [2, 2], icon: RopeIcon,
-    rules: { target: { label: "Pulls to win", options: [3, 4, 5, 6, 8, 10], def: 6 }, time: TIME(120) },
+    rules: { target: { label: "Pulls to win", options: [3, 4, 5, 6, 8, 10], def: 6 }, time: TIME(90) },
     text: "Each team has its own questions. Every right answer pulls the rope one step their way." },
   { id: "arm", name: "Arm wrestle", group: "Two teams, head to head", teams: [2, 2], icon: (p) => <Hand {...p} />,
-    rules: { target: { label: "Pushes to win", options: [3, 4, 5, 6, 8, 10], def: 6 }, time: TIME(120) },
+    rules: { target: { label: "Pushes to win", options: [3, 4, 5, 6, 8, 10], def: 6 }, time: TIME(90) },
     text: "Two arms locked on the table. Right answers push them your way; pin the other arm down to win." },
   { id: "shootout", name: "Penalty shootout", group: "Two teams, head to head", teams: [2, 2], icon: (p) => <Target {...p} />,
-    rules: { qTime: { label: "Time per kick", def: 20 } },
+    rules: { qTime: { label: "Time per kick", def: 10 } },
     text: "The teams take turns to shoot. A right answer scores; a wrong one and the keeper catches it. 5 kicks each, then sudden death." },
   { id: "car", name: "Car race", group: "Two teams, head to head", teams: [2, 2], icon: (p) => <Car {...p} />,
-    rules: { target: { label: "Length of the track", options: [8, 10, 12, 15, 20], def: 15 }, time: TIME(180) },
+    rules: { target: { label: "Length of the track", options: [8, 10, 12, 15, 20], def: 15 }, time: TIME(120) },
     text: "Right answers drive your car on; three in a row is a boost worth double. First across the line wins." },
   { id: "boxing", name: "Boxing match", group: "Two teams, head to head", teams: [2, 2], icon: (p) => <Swords {...p} />,
-    rules: { time: TIME(180) },
+    rules: { time: TIME(120) },
     text: "Each right answer is a punch; fast answers and combos hit harder. Knock the other team out." },
   { id: "race", name: "Team race", group: "Many teams at once", teams: [2, 6], icon: (p) => <Flag {...p} />,
-    rules: { target: { label: "Steps to the finish", options: [5, 8, 10, 12, 15, 20], def: 10 }, time: TIME(180) },
+    rules: { target: { label: "Steps to the finish", options: [5, 8, 10, 12, 15, 20], def: 10 }, time: TIME(120) },
     text: "Up to 6 teams side by side. Every right answer is a step along the track; first to the finish wins." },
   { id: "balloon", name: "Balloon pop", group: "Many teams at once", teams: [2, 6], icon: (p) => <PartyPopper {...p} />,
-    rules: { target: { label: "Pumps to pop", options: [5, 6, 8, 10, 12], def: 8 }, time: TIME(120) },
+    rules: { target: { label: "Pumps to pop", options: [5, 6, 8, 10, 12], def: 8 }, time: TIME(90) },
     text: "Every right answer pumps air into your team's balloon. The first balloon to pop wins." },
   { id: "tower", name: "Tower build", group: "Many teams at once", teams: [2, 6], icon: (p) => <Boxes {...p} />,
-    rules: { target: { label: "Blocks to the goal", options: [6, 8, 10, 12, 15], def: 10 }, time: TIME(180) },
+    rules: { target: { label: "Blocks to the goal", options: [6, 8, 10, 12, 15], def: 10 }, time: TIME(120) },
     text: "Right answers add blocks. A wrong one wobbles the tower; two wrong in a row knock the top block off." },
   { id: "hill", name: "King of the hill", group: "Many teams at once", teams: [2, 6], icon: (p) => <Mountain {...p} />,
     rules: { time: TIME(120, true) },
@@ -70,7 +70,7 @@ const GAMES: { id: GameId; name: string; group: Group; text: string; teams: [num
   { id: "bomb", name: "Bomb defuse", group: "Turns and strategy", teams: [2, 6], icon: (p) => <Bomb {...p} />, rules: {},
     text: "Answer right to pass the bomb on. Nobody knows when the hidden fuse ends; whoever holds it then is out." },
   { id: "show", name: "Quiz show", group: "You run it", teams: [2, 8], icon: (p) => <Mic {...p} />,
-    rules: { rounds: { label: "Questions", options: [5, 10, 15, 20, 30], def: 10 }, qTime: { label: "Time per question", def: 20 }, selfMarking: false },
+    rules: { rounds: { label: "Questions", options: [5, 10, 15, 20, 30], def: 10 }, qTime: { label: "Time per question", def: 10 }, selfMarking: false },
     text: "One big question for the whole class. Teams answer aloud and you award the points. Works with any question." },
   { id: "bet", name: "Bet and answer", group: "You run it", teams: [2, 8], icon: (p) => <Coins {...p} />,
     rules: { rounds: { label: "Rounds", options: [5, 8, 10, 12, 15], def: 8 }, selfMarking: false },
@@ -323,7 +323,7 @@ export function BoardGames({ activities }: { activities: Act[] }) {
             <Field label="Time limit" hint={game.rules.time.required ? "The game lasts this long; most points wins." : "When time runs out, the team ahead wins."}>
               <Select value={s.seconds} onChange={(e) => patch({ seconds: Number(e.target.value) })}>
                 {!game.rules.time.required && <option value={0}>No time limit</option>}
-                {[60, 90, 120, 180, 300].map((k) => <option key={k} value={k}>{k >= 120 ? `${k / 60} minutes` : `${k} seconds`}</option>)}
+                {[30, 45, 60, 90, 120, 180, 300].map((k) => <option key={k} value={k}>{k >= 120 ? `${k / 60} minutes` : `${k} seconds`}</option>)}
               </Select>
             </Field>
           )}
@@ -332,7 +332,7 @@ export function BoardGames({ activities }: { activities: Act[] }) {
           )}
           {game.rules.qTime && (
             <Field label={game.rules.qTime.label}><Select value={s.qSeconds} onChange={(e) => patch({ qSeconds: Number(e.target.value) })}>
-              <option value={0}>No timer</option>{[10, 15, 20, 30, 45, 60].map((k) => <option key={k} value={k}>{k} seconds</option>)}
+              <option value={0}>No timer</option>{[5, 8, 10, 15, 20, 30, 45, 60].map((k) => <option key={k} value={k}>{k} seconds</option>)}
             </Select></Field>
           )}
           {s.game === "capture" && <p className="text-sm text-ink-600 sm:col-span-3">{n === 2 ? "A 3 × 3 board: three in a row wins." : "A 4 × 4 board: four in a row wins, or the most squares when the board is full."}</p>}

@@ -193,7 +193,7 @@ export function PenaltyShootout({ teams, decks, onEnd, seconds }: Props & { seco
       const s = shootout(next);
       if (s.over) { finish({ winners: [s.winner!], scores: s.score, note: s.suddenDeath ? "Sudden death" : `${s.score[0]} – ${s.score[1]}` }); return; }
       setQ(decks[s.next]!.next()); settled.current = false;
-    }, 3000);
+    }, 2500);
   };
   const left = useCountdown(seconds, !over && !shot, () => settle(false, "Too slow: SAVED!"), kicks.length);
   const onAnswer = (i: number, right: boolean) => {
