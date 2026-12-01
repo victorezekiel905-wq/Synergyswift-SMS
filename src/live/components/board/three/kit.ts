@@ -146,7 +146,9 @@ const GEO = (() => {
   };
 })();
 const EYE = new THREE.MeshStandardMaterial({ color: "#0b0b0b", roughness: 0.5 });
-const SHARED = new Set<object>([...Object.values(GEO), EYE]);
+/** One material for every person: the colours are in the vertices. */
+const PERSON_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.65 });
+const SHARED = new Set<object>([...Object.values(GEO), EYE, PERSON_MAT]);
 /** Marks shapes and materials built once for every scene, so dispose leaves them. */
 export const share = (...xs: object[]) => { for (const x of xs) SHARED.add(x); };
 /** Shared shapes outlive a scene: dispose skips them. */
@@ -159,10 +161,10 @@ export const isShared = (x: object) => SHARED.has(x) || [...capsules.values()].i
  */
 export class Person {
   root = new THREE.Group();
-  tilt = new THREE.Group();
-  hips = new THREE.Group(); torso = new THREE.Group(); head = new THREE.Group();
-  shL = new THREE.Group(); elL = new THREE.Group(); shR = new THREE.Group(); elR = new THREE.Group();
-  hipL = new THREE.Group(); knL = new THREE.Group(); hipR = new THREE.Group(); knR = new THREE.Group();
+  tilt = new THREE.Bone();
+  hips = new THREE.Bone(); torso = new THREE.Bone(); head = new THREE.Bone();
+  shL = new THREE.Bone(); elL = new THREE.Bone(); shR = new THREE.Bone(); elR = new THREE.Bone();
+  hipL = new THREE.Bone(); knL = new THREE.Bone(); hipR = new THREE.Bone(); knR = new THREE.Bone();
   handL: THREE.Object3D; handR: THREE.Object3D;
   shirt: THREE.MeshStandardMaterial; shorts: THREE.MeshStandardMaterial; gloves: THREE.MeshStandardMaterial | null = null;
   cur: Pose = zero(); target: Pose = zero();
@@ -190,9 +192,8 @@ export class Person {
     const eyes = new THREE.Mesh(GEO.eyes, EYE);
     this.head.add(face, cap, eyes);
     this.torso.add(chest, neck, this.head);
-    const small: THREE.Object3D[] = [neck, cap, eyes];
 
-    const arm = (sh: THREE.Group, el: THREE.Group, x: number) => {
+    const arm = (sh: THREE.Bone, el: THREE.Bone, x: number) => {
       sh.position.set(x, 0.53, 0);
       const sleeve = new THREE.Mesh(GEO.sleeve, top); sleeve.scale.set(1, 1.1, 1);
       sh.add(sleeve, capsule(0.052, 0.2, o.bare ? skin : this.shirt, -0.14), el);
@@ -200,16 +201,17 @@ export class Person {
       el.add(capsule(0.046, 0.19, skin, -0.13));
       let hand: THREE.Mesh;
       if (o.gloves) { this.gloves ??= mat(o.gloves, { roughness: 0.35 }); hand = new THREE.Mesh(GEO.glove, this.gloves); hand.scale.set(0.9, 1, 1.15); hand.position.y = -0.3; }
-      else { hand = new THREE.Mesh(GEO.hand, skin); hand.position.y = -0.28; small.push(hand); }
-      el.add(hand);
-      small.push(sleeve);
-      return hand;
+      else { hand = new THREE.Mesh(GEO.hand, skin); hand.position.y = -0.28; }
+      // The hand mesh is baked into the body; this point stays, for things held in the hand.
+      const grip = new THREE.Object3D(); grip.position.copy(hand.position);
+      el.add(hand, grip);
+      return grip;
     };
     this.handL = arm(this.shL, this.elL, 0.25);
     this.handR = arm(this.shR, this.elR, -0.25);
     this.torso.add(this.shL, this.shR);
 
-    const leg = (hip: THREE.Group, kn: THREE.Group, x: number) => {
+    const leg = (hip: THREE.Bone, kn: THREE.Bone, x: number) => {
       hip.position.set(x, -0.04, 0);
       hip.add(capsule(0.078, 0.28, o.bare ? this.shorts : skin, -0.2), kn);
       const short = capsule(0.088, 0.1, this.shorts, -0.08); hip.add(short);
@@ -217,25 +219,81 @@ export class Person {
       kn.add(capsule(0.062, 0.28, o.socks ? sock : skin, -0.2));
       const foot = new THREE.Mesh(GEO.foot, shoe); foot.position.set(0, -0.43, 0.05);
       kn.add(foot);
-      small.push(short);
     };
     leg(this.hipL, this.knL, 0.1);
     leg(this.hipR, this.knR, -0.1);
     this.hips.add(this.hipL, this.hipR);
-    shadowed(this.root);
-    // Small parts add nothing to the shadow but cost a draw each: only the body, arms and legs cast one.
-    for (const s of small) s.castShadow = false;
     this.apply();
+    this.bake();
+  }
+
+  /**
+   * Turns the 22 parts into one skinned mesh: every part follows the joint it hangs from,
+   * and its colour is in the vertices. One draw (and one shadow draw) per person instead of
+   * about 36 — what makes the games smooth on a slow panel.
+   */
+  private colors: { m: THREE.MeshStandardMaterial; from: number; to: number; hex: number }[] = [];
+  private colorAttr!: THREE.BufferAttribute;
+  private bake() {
+    const bones: THREE.Object3D[] = [this.tilt, this.hips, this.torso, this.head, this.shL, this.elL, this.shR, this.elR, this.hipL, this.knL, this.hipR, this.knR];
+    this.root.updateMatrixWorld(true);
+    const parts: THREE.Mesh[] = [];
+    this.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) parts.push(o as THREE.Mesh); });
+    const geos: THREE.BufferGeometry[] = [];
+    const ranges: { m: THREE.MeshStandardMaterial; n: number }[] = [];
+    for (const p of parts) {
+      const g = p.geometry.clone().applyMatrix4(p.matrixWorld);
+      for (const k of Object.keys(g.attributes)) if (!["position", "normal"].includes(k)) g.deleteAttribute(k);
+      const n = g.attributes.position!.count, bone = Math.max(0, bones.indexOf(p.parent!));
+      const m = p.material as THREE.MeshStandardMaterial;
+      const idx = new Uint16Array(n * 4), w = new Float32Array(n * 4), col = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) { idx[i * 4] = bone; w[i * 4] = 1; col[i * 3] = m.color.r; col[i * 3 + 1] = m.color.g; col[i * 3 + 2] = m.color.b; }
+      g.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(idx, 4));
+      g.setAttribute("skinWeight", new THREE.Float32BufferAttribute(w, 4));
+      g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+      geos.push(g); ranges.push({ m, n });
+      p.removeFromParent();
+    }
+    const geo = mergeGeometries(geos)!;
+    geos.forEach((g) => g.dispose());
+    // Vertex ranges of the colours a game changes (shirt, shorts, gloves), merged per material.
+    let at = 0;
+    for (const r of ranges) {
+      if ([this.shirt, this.shorts, this.gloves].includes(r.m)) this.colors.push({ m: r.m, from: at, to: at + r.n, hex: r.m.color.getHex() });
+      at += r.n;
+    }
+    this.colorAttr = geo.attributes.color as THREE.BufferAttribute;
+    const skeleton = new THREE.Skeleton(bones as THREE.Bone[]);
+    const mesh = new THREE.SkinnedMesh(geo, PERSON_MAT);
+    mesh.castShadow = true;
+    mesh.frustumCulled = false;
+    this.root.add(mesh);
+    this.root.updateMatrixWorld(true);
+    mesh.bind(skeleton, mesh.matrixWorld);
+  }
+
+  /** Copies a changed shirt, shorts or gloves colour into the vertices. */
+  private syncColors() {
+    let dirty = false;
+    for (const c of this.colors) {
+      const hex = c.m.color.getHex();
+      if (hex === c.hex) continue;
+      c.hex = hex; dirty = true;
+      const a = this.colorAttr.array as Float32Array;
+      for (let i = c.from; i < c.to; i++) { a[i * 3] = c.m.color.r; a[i * 3 + 1] = c.m.color.g; a[i * 3 + 2] = c.m.color.b; }
+    }
+    if (dirty) this.colorAttr.needsUpdate = true;
   }
 
   /** The pose to move towards; joints not named go back to standing. */
   pose(p: Partial<Pose>) { this.target = { ...zero(), ...p }; return this; }
   /** Jump straight to the target pose. */
-  snap() { this.cur = { ...this.target }; this.apply(); }
+  snap() { this.cur = { ...this.target }; this.apply(); this.syncColors(); }
 
   update(dt: number, rate = 12) {
     for (const k of KEYS) this.cur[k] = damp(this.cur[k], this.target[k], rate, dt);
     this.apply();
+    this.syncColors();
   }
 
   private apply() {

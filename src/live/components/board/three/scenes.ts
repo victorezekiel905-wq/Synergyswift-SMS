@@ -18,7 +18,7 @@ export type Kick = { at: number; goal: boolean; dir: number; height: number };
 export type ShootState = { colors: string[]; kicker: number; kick: Kick | null };
 export type BoxState = { colors: string[]; health: number[]; hit: { on: number; dmg: number; at: number } | null; ko: number | null };
 
-export type SceneName = "tug" | "car" | "shootout" | "boxing";
+export type SceneName = "tug" | "arm" | "car" | "shootout" | "boxing";
 /** One step of the scene. `last` is the step just before drawing: work that only shows (the crowd) runs then. */
 type Update = (dt: number, state: unknown, t: number, last: boolean) => void;
 
@@ -126,6 +126,131 @@ function tug(st: Stage): Update {
   };
 }
 
+// ---------------------------------------------------------------- arm wrestle
+
+const DOWN = new THREE.Vector3(0, -1, 0);
+const _ik = { s: new THREE.Vector3(), e: new THREE.Vector3(), ax: new THREE.Vector3(), pd: new THREE.Vector3(), d: new THREE.Vector3() };
+/**
+ * Bends an arm so the hand is at `hand`, the elbow pointing towards `pole` (two-bone IK).
+ * Call after the person's pose is applied; it overrides that arm's shoulder and elbow.
+ */
+function reach(sh: THREE.Object3D, el: THREE.Object3D, hand: THREE.Vector3, pole: THREE.Vector3) {
+  const A = 0.29, B = 0.28; // upper arm, forearm to the hand
+  const { s, e, ax, pd, d } = _ik;
+  sh.parent!.updateWorldMatrix(true, false);
+  sh.getWorldPosition(s);
+  ax.subVectors(hand, s);
+  const dist = Math.min(A + B - 0.002, Math.max(0.05, ax.length()));
+  ax.normalize();
+  const along = (A * A - B * B + dist * dist) / (2 * dist), h = Math.sqrt(Math.max(0, A * A - along * along));
+  pd.subVectors(pole, s); pd.addScaledVector(ax, -pd.dot(ax)).normalize();
+  e.copy(s).addScaledVector(ax, along).addScaledVector(pd, h);
+  // Upper arm: its rest direction (down) turned to the elbow, in the shoulder's parent space.
+  d.copy(e); sh.parent!.worldToLocal(d); d.sub(sh.position).normalize();
+  sh.quaternion.setFromUnitVectors(DOWN, d);
+  sh.updateWorldMatrix(false, false);
+  d.copy(s).addScaledVector(ax, dist); sh.worldToLocal(d); d.sub(el.position).normalize();
+  el.quaternion.setFromUnitVectors(DOWN, d);
+}
+
+function arm(st: Stage): Update {
+  const { scene, camera } = st;
+  scene.background = new THREE.Color("#1e293b");
+  scene.fog = new THREE.Fog("#1e293b", 9, 22);
+  st.hemi.intensity = 0.9;
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), mat("#ffffff", {
+    map: canvasTexture(256, 256, (g) => {
+      for (let i = 0; i < 8; i++) { g.fillStyle = i % 2 ? "#a0703f" : "#ad7a46"; g.fillRect(0, i * 32, 256, 32); }
+      for (let i = 0; i < 1500; i++) { g.fillStyle = `rgba(60,30,10,${Math.random() * 0.12})`; g.fillRect(Math.random() * 256, Math.random() * 256, 6, 1); }
+    }, [10, 10]), roughness: 0.6
+  }));
+  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true;
+  scene.add(floor);
+  const wall = new THREE.Mesh(new THREE.PlaneGeometry(30, 8), mat("#334155"));
+  wall.position.set(0, 4, -6); scene.add(wall);
+  const fans = crowd({ x0: -5, x1: 5, z: -3.2, rows: 4, dir: -1, spacing: 0.6 });
+  scene.add(fans.group);
+  for (const x of [-1.6, 1.6]) { const l = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.08, 0.5), mat("#ffffff", { emissive: "#fff8e1", emissiveIntensity: 2 })); l.position.set(x, 4.2, 0); scene.add(l); }
+
+  // A standing arm-wrestling table: elbow pads in the team colours and a grip peg for the free hand.
+  const TOP = 1.0;
+  const table = new THREE.Group();
+  const top = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.07, 0.95), mat("#334155", { roughness: 0.5 }));
+  top.position.y = TOP - 0.035;
+  const stem = new THREE.Mesh(new THREE.BoxGeometry(0.18, TOP - 0.07, 0.5), mat("#1f2937")); stem.position.y = (TOP - 0.07) / 2;
+  const base = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.06, 0.9), mat("#1f2937")); base.position.y = 0.03;
+  // The pin pads, either side, where a beaten hand is pressed down.
+  const padM = [mat("#888", { roughness: 0.7 }), mat("#888", { roughness: 0.7 })];
+  const pinPads = [0, 1].map((k) => { const m = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.05, 0.16), padM[k]!); m.position.set(0, TOP + 0.02, k === 0 ? 0.33 : -0.33); return m; });
+  const elbowPads = [0, 1].map((k) => { const m = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 0.2), padM[k]!); m.position.set(k === 0 ? -0.12 : 0.12, TOP + 0.015, 0); return m; });
+  const pegs = [0, 1].map((k) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.2, 10), mat("#cbd5e1", { metalness: 0.6, roughness: 0.3 })); m.position.set(k === 0 ? -0.12 : 0.12, TOP + 0.1, k === 0 ? -0.36 : 0.36); return m; });
+  table.add(top, stem, base, ...pinPads, ...elbowPads, ...pegs);
+  shadowed(table, true, true);
+  scene.add(table);
+
+  // Team 0 stands on the left (facing +x), team 1 on the right. Right hands grip in the middle;
+  // a right-hander pins towards their own left: team 0 towards −z, team 1 towards +z.
+  const people = [0, 1].map((k) => {
+    const p = new Person({ shirt: "#888", socks: "#f8fafc" });
+    p.root.position.set(k === 0 ? -0.6 : 0.6, 0, 0);
+    p.root.rotation.y = k === 0 ? Math.PI / 2 : -Math.PI / 2;
+    scene.add(p.root);
+    return p;
+  });
+  const PIVOT = new THREE.Vector3(0, TOP + 0.04, 0);
+  const hand = new THREE.Vector3(), pole = new THREE.Vector3(), free = new THREE.Vector3(), mine = new THREE.Vector3();
+  let ang = 0, angV = 0;
+  camera.position.set(0.5, 2.3, 2.6);
+  const look = new THREE.Vector3(0, TOP + 0.2, 0);
+  return (dt, raw, t, last) => {
+    const s = raw as TugState;
+    const over = s.winner !== undefined;
+    const pullAge = s.pull ? since(s.pull.at) : 99;
+    // The grip's angle from upright: −1.4 pins team 1's hand (team 0 wins), +1.4 the other way.
+    const target = over && s.winner !== null ? (s.winner === 0 ? -1.42 : 1.42) : (s.pos / Math.max(1, s.target)) * 1.15;
+    angV += (60 * (target - ang) - 11 * angV) * dt; ang += angV * dt;
+    // Straining: a small tremble while it is close.
+    const shake = over ? 0 : Math.sin(t * 31) * 0.012 + Math.sin(t * 17.3) * 0.01;
+    const a = ang + shake;
+    const R = 0.3;
+    pinPads.forEach((_, k) => padM[k]!.color.set(s.colors[k === 0 ? 1 : 0] ?? "#888"));
+    people.forEach((p, k) => {
+      p.shirt.color.set(s.colors[k] ?? "#888");
+      const winning = k === 0 ? a < 0 : a > 0;
+      const heave = s.pull?.team === k && pullAge < 0.5 && !over;
+      const won = over && s.winner === k, lost = over && s.winner !== null && s.winner !== k;
+      const lean = won ? 0.25 : lost ? 0.75 : 0.5 + (heave ? 0.14 : 0) + (winning ? 0.05 : 0);
+      p.pose({
+        lean, twist: (k === 0 ? -1 : 1) * a * 0.35 + (heave ? -0.12 : 0), head: lost ? 0.5 : -0.35, drop: 0.06,
+        hipL: -0.35, knL: 0.3, hipR: 0.28, knR: 0.18,
+        ...(won ? { shLx: -2.9 + Math.sin(t * 9) * 0.15, shLz: 0.35, elL: -0.25 } : {})
+      });
+      p.update(dt, heave ? 18 : 10);
+      p.root.position.y = won ? Math.abs(Math.sin(t * 7)) * 0.05 : 0;
+      // The grip, swung sideways about the middle; each hand a little to its own side.
+      hand.set(0, Math.cos(a) * R, Math.sin(a) * R).add(PIVOT);
+      hand.x += k === 0 ? -0.035 : 0.035;
+      pole.set(k === 0 ? -0.15 : 0.15, TOP - 0.3, k === 0 ? 0.25 : -0.25);
+      p.root.updateMatrixWorld(true);
+      reach(p.shR, p.elR, hand, pole);
+      if (!won) {
+        pegs[k]!.getWorldPosition(free); free.y += 0.02;
+        mine.set(k === 0 ? -0.5 : 0.5, TOP - 0.4, k === 0 ? -0.45 : 0.45);
+        reach(p.shL, p.elL, free, mine);
+      }
+    });
+    if (last) bounceCrowd(fans, t, over ? 1 : pullAge < 1 ? 0.6 : 0.2);
+    // A slow drift round the table, higher and further back in a narrow view.
+    const narrow = camera.aspect < 1.2;
+    // From above one corner, so the grip's push (across the table) shows as a clear sideways tilt.
+    const sw = 0.62 + Math.sin(t * 0.2) * 0.12;
+    const r = narrow ? 3.1 : 2.5;
+    camera.position.set(Math.sin(sw) * r, narrow ? 3.0 : 2.7, Math.cos(sw) * r);
+    look.set(0, TOP + 0.15, 0);
+    camera.lookAt(look);
+  };
+}
+
 // ---------------------------------------------------------------- car race
 
 /** A box geometry moved into place, ready to merge. */
@@ -179,7 +304,7 @@ function car(color: string) {
  * for every point its team has over the pack. A right answer is a burst of speed that
  * carries the car past the others; the finish line comes into view as the leader nears it.
  */
-const STEP = 3.4, CRUISE = 13, PERIOD = 64, LANES = [3.6, 1.2, -1.2, -3.6];
+const STEP = 4.2, CRUISE = 21, PERIOD = 64, LANES = [3.6, 1.2, -1.2, -3.6];
 /** Lane z for car i of n: two cars share the middle lanes. */
 const laneZ = (i: number, n: number) => LANES[n <= 2 ? i + 1 : i] ?? 0;
 
@@ -249,8 +374,8 @@ function race(st: Stage): Update {
     const pos = s.pos.slice(0, n).map((p) => Math.min(s.target, p));
     // The pack frame follows the car at the back, so the cars stay near the camera.
     const prevRef = ref;
-    ref = damp(ref, Math.min(...pos), 0.9, dt);
-    speed = damp(speed, over ? 0 : CRUISE, over ? 0.7 : 2, dt);
+    ref = damp(ref, Math.min(...pos), 1.4, dt);
+    speed = damp(speed, over ? 0 : CRUISE, over ? 0.7 : 3, dt);
     odo += speed * dt + (ref - prevRef) * STEP;
     const wrap = odo % PERIOD;
     scroll.position.x = -wrap;
@@ -269,7 +394,7 @@ function race(st: Stage): Update {
       const boosting = s.boost[i] != null && since(s.boost[i]!) < 1.3;
       const jostle = over ? 0 : Math.sin(t * 0.7 + i * 2.1) * 0.35;
       const tx = (pos[i]! - ref) * STEP + jostle + (over && s.winner === i ? 7 : 0);
-      const a = Math.max(-12, Math.min(boosting ? 30 : 18, (tx - c.x) * 4.2 - c.v * 3));
+      const a = Math.max(-16, Math.min(boosting ? 46 : 30, (tx - c.x) * 6.5 - c.v * 4.2));
       c.v += a * dt; c.x += c.v * dt;
       c.g.position.x = c.x;
       // A quick steer out and back as a car surges past.
@@ -532,7 +657,7 @@ function boxing(st: Stage): Update {
   }));
   spark.visible = false;
   scene.add(spark);
-  const headPos = new THREE.Vector3();
+  const headPos = new THREE.Vector3(), look2 = new THREE.Vector3(), aim = new THREE.Vector3(), gl = new THREE.Vector3(), elPole = new THREE.Vector3();
   const look = new THREE.Vector3(0, RING_Y + 0.95, 0);
   let koPull = 0;
 
@@ -540,47 +665,75 @@ function boxing(st: Stage): Update {
     const s = raw as BoxState;
     posts.forEach((pm, k) => pm.color.set(s.colors[k < 2 ? 0 : 1] ?? "#fff"));
     const hitAge = s.hit ? since(s.hit.at) : 99;
+    const combo = (s.hit?.dmg ?? 0) >= 20;
+    // A punch is thrown: wind-up, step in with the arm driving out to the head (contact),
+    // then back to guard. A combo follows the straight right with a left hook.
+    const HIT1 = 0.17, HIT2 = 0.5;
+    const punchEnd = combo ? 0.78 : 0.45;
     boxers.forEach((p, i) => {
       const c = s.colors[i] ?? "#888";
       p.shorts.color.set(c); p.gloves?.color.set(c);
       const dir = i === 0 ? 1 : -1; // towards the other boxer
       const hp = s.health[i] ?? 100;
-      const attacking = s.hit && s.hit.on !== i && hitAge < 0.6;
-      const struck = s.hit && s.hit.on === i && hitAge > 0.07 && hitAge < 0.5;
-      const combo = (s.hit?.dmg ?? 0) >= 20;
+      const attacking = s.hit && s.hit.on !== i && hitAge < punchEnd;
+      const struck = s.hit && s.hit.on === i && ((hitAge > HIT1 && hitAge < HIT1 + 0.32) || (combo && hitAge > HIT2 && hitAge < HIT2 + 0.36));
       const guard = { lean: 0.14, drop: 0.1, head: 0.1, shLx: -0.55, shRx: -0.55, shLz: -0.28, shRz: 0.28, elL: -2.15, elR: -2.15, hipL: -0.32, knL: 0.38, hipR: 0.22, knR: 0.32 };
-      let step = 0;
+      let step = 0, rate = 14, strike = 0, right = true;
       if (s.ko !== null) {
         if (s.ko === i) {
           p.pose({ shLx: -0.6, shRx: -0.9, shLz: 0.9, shRz: -0.9, elL: -0.3, elR: -0.2, head: -0.4, hipL: -0.6, knL: 0.9, hipR: -0.3, knR: 0.5 });
           p.tilt.rotation.x = damp(p.tilt.rotation.x, -1.5, 3.2, dt);
         } else { p.pose({ ...cheerPose(t), lean: -0.05 }); p.root.position.y = RING_Y + Math.abs(Math.sin(t * 6)) * 0.22; }
       } else if (attacking) {
-        const jab = hitAge < 0.26, hook = combo && hitAge >= 0.26;
-        if (jab) p.pose({ ...guard, shRx: -1.58, elR: -0.05, shRz: 0.12, twist: -0.45, lean: 0.24 });
-        else if (hook) p.pose({ ...guard, shLx: -1.45, shLz: -0.95, elL: -1.2, twist: 0.5, lean: 0.22 });
-        else p.pose(guard);
-        step = 0.22;
+        rate = 34;
+        if (hitAge < HIT1 - 0.09) p.pose({ ...guard, shRx: -0.3, elR: -2.35, twist: 0.3, lean: 0.1 }); // load up
+        else if (hitAge < HIT1 + 0.08) p.pose({ ...guard, shRx: -1.78, shRz: 0.06, elR: -0.02, twist: -0.6, lean: 0.34, head: 0.18, hipR: -0.1, knR: 0.15 }); // straight right lands
+        else if (combo && hitAge < HIT2 - 0.1) p.pose({ ...guard, shLx: -0.85, shLz: -0.1, elL: -1.95, twist: -0.45, lean: 0.2 }); // load the hook
+        else if (combo && hitAge < HIT2 + 0.1) p.pose({ ...guard, shLx: -1.55, shLz: -1.2, elL: -1.3, twist: 0.65, lean: 0.28, head: 0.15 }); // left hook lands
+        else { p.pose(guard); rate = 16; }
+        // The step in: forward as the punch goes out, back as it comes home.
+        const out = (h: number) => clamp01((hitAge - (h - 0.12)) / 0.1) * (1 - clamp01((hitAge - (h + 0.08)) / 0.18));
+        const e1 = out(HIT1), e2 = combo ? out(HIT2) : 0;
+        step = 0.42 * Math.max(e1, e2);
+        strike = Math.max(e1, e2); right = e1 >= e2;
       } else if (struck) {
-        p.pose({ ...guard, head: -0.6, lean: -0.38, shLz: 0.1, shRz: -0.1, elL: -1.6, elR: -1.6 });
+        p.pose({ ...guard, head: -0.7, lean: -0.42, twist: hitAge > HIT2 ? -0.5 : 0.25, shLz: 0.1, shRz: -0.1, elL: -1.6, elR: -1.6 });
+        rate = 26;
       } else {
         const wobble = hp < 35 ? Math.sin(t * 3.1 + i) * 0.16 : 0;
         p.pose({ ...guard, side: wobble, drop: guard.drop + (hp < 35 ? 0.06 : 0) });
       }
-      if (struck) backV[i] = (backV[i] ?? 0) - 6 * dt * 8;
+      // Knocked back at the moment of contact.
+      if (s.hit && s.hit.on === i && s.ko === null) for (const h of combo ? [HIT1, HIT2] : [HIT1]) if (hitAge >= h && hitAge - dt < h) backV[i] = (backV[i] ?? 0) - (2.6 + s.hit.dmg * 0.06);
       backV[i] = (backV[i] ?? 0) + (-30 * (back[i] ?? 0) - 7 * (backV[i] ?? 0)) * dt;
       back[i] = Math.max(-0.45, (back[i] ?? 0) + (backV[i] ?? 0) * dt);
-      p.update(dt, attacking ? 30 : 14);
+      p.update(dt, rate);
       const bob = s.ko === null ? Math.abs(Math.sin(t * 4.2 + i * 1.7)) * 0.035 : 0;
-      p.root.position.x = -dir * 0.82 + dir * step * 0.6 + dir * (back[i] ?? 0) + Math.sin(t * 1.3 + i) * 0.05;
+      p.root.position.x = -dir * 0.74 + dir * step + dir * (back[i] ?? 0) + Math.sin(t * 1.3 + i) * 0.05;
       if (s.ko === null || s.ko === i) p.root.position.y = RING_Y + bob;
       p.root.position.z = Math.sin(t * 0.9 + i * 2) * 0.08;
       if (s.ko === null) p.tilt.rotation.x = damp(p.tilt.rotation.x, 0, 6, dt);
+      // The glove is driven to the other boxer's head as the punch goes out, so it lands.
+      if (strike > 0.01 && s.ko === null) {
+        p.root.updateMatrixWorld(true);
+        const [sh, el, glove] = right ? [p.shR, p.elR, p.handR] : [p.shL, p.elL, p.handL];
+        boxers[1 - i]!.head.getWorldPosition(aim); aim.y -= 0.03;
+        glove.getWorldPosition(gl);
+        aim.lerpVectors(gl, aim, strike);
+        // Elbow down for the straight, out to the side for the hook.
+        const outward = (i === 0 ? 1 : -1) * (right ? 1 : -1);
+        sh.getWorldPosition(elPole); elPole.y -= right ? 0.4 : 0.05; elPole.z += outward * (right ? 0.25 : 0.5);
+        reach(sh, el, aim, elPole);
+      }
     });
-    if (s.hit && hitAge > 0.07 && hitAge < 0.38) {
-      boxers[s.hit.on]!.head.getWorldPosition(headPos);
-      spark.position.copy(headPos); spark.position.y += 0.1; spark.position.z += 0.1;
-      const u = (hitAge - 0.07) / 0.31;
+    // The spark where the glove lands.
+    const landed = s.hit ? (hitAge >= HIT1 && hitAge < HIT1 + 0.26 ? HIT1 : combo && hitAge >= HIT2 && hitAge < HIT2 + 0.26 ? HIT2 : null) : null;
+    if (s.hit && landed !== null) {
+      const atk = boxers[1 - s.hit.on]!;
+      (landed === HIT1 ? atk.handR : atk.handL).getWorldPosition(headPos);
+      boxers[s.hit.on]!.head.getWorldPosition(look2);
+      spark.position.copy(headPos).lerp(look2, 0.35);
+      const u = (hitAge - landed) / 0.26;
       spark.scale.setScalar(0.25 + u * (0.6 + (s.hit.dmg - 10) * 0.025));
       (spark.material as THREE.SpriteMaterial).opacity = 1 - u;
       spark.visible = true;
@@ -592,13 +745,13 @@ function boxing(st: Stage): Update {
     koPull = damp(koPull, s.ko !== null ? 1 : 0, 2, dt);
     look.x = (s.ko === 0 ? -1 : s.ko === 1 ? 1 : 0) * 1.1 * koPull;
     const r = (camera.aspect < 1.2 ? 6.2 : 7.2) + koPull * 2;
-    const shake = hitAge < 0.25 ? (Math.random() - 0.5) * 0.06 : 0;
+    const shake = landed !== null && hitAge - landed < 0.12 ? (Math.random() - 0.5) * 0.07 : 0;
     camera.position.set(Math.sin(ang) * r + shake, RING_Y + 1.9 + shake, Math.cos(ang) * r);
     camera.lookAt(look);
   };
 }
 
-const BUILD: Record<SceneName, (st: Stage) => Update> = { tug, car: race, shootout, boxing };
+const BUILD: Record<SceneName, (st: Stage) => Update> = { tug, arm, car: race, shootout, boxing };
 
 /** A graphics "card" that is really the processor drawing: far too slow for these scenes. */
 function softwareOnly(st: Stage) {

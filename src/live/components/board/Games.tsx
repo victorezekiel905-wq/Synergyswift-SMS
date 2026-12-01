@@ -121,7 +121,7 @@ export function TugOfWar({ teams, decks, target, seconds, onEnd, skin = "rope" }
   const finish = (r: Result) => {
     if (ended.current) return;
     ended.current = true; setOver(true); setWinner(r.winners.length === 1 ? r.winners[0]! : null);
-    getSound().effect("fanfare"); window.setTimeout(() => onEnd(r), skin === "rope" ? 1900 : 900);
+    getSound().effect("fanfare"); window.setTimeout(() => onEnd(r), 1900);
   };
   const left = useCountdown(seconds, !over, () => {
     const p = posRef.current;
@@ -150,7 +150,10 @@ export function TugOfWar({ teams, decks, target, seconds, onEnd, skin = "rope" }
           {seconds > 0 && <span className={cn("rounded-xl bg-white px-4 py-1 tabular-nums shadow-sm", left <= 10 && "text-rose-700")}>{clock(left)}</span>}
           <span style={{ color: teams[1]!.color }}>{pulls[1]}</span>
         </div>
-        {skin === "arm" ? <ArmWrestle teams={teams} pos={pos} target={target} /> : <Stage3D scene="tug" className="mt-2 min-h-[220px] flex-1"
+        {skin === "arm" ? <Stage3D scene="arm" className="mt-2 min-h-[220px] flex-1"
+          label={pos === 0 ? "Arms level" : `${pos < 0 ? teams[0]!.name : teams[1]!.name} is ${Math.abs(pos)} of ${target} ahead`}
+          state={{ pos, target, colors: teams.map((t) => t.color), pull, winner } satisfies TugState}
+          fallback={<ArmWrestle teams={teams} pos={pos} target={target} />} /> : <Stage3D scene="tug" className="mt-2 min-h-[220px] flex-1"
           label={`Rope ${pos === 0 ? "in the middle" : `${Math.abs(pos)} step${Math.abs(pos) === 1 ? "" : "s"} towards ${pos < 0 ? teams[0]!.name : teams[1]!.name}`}`}
           state={{ pos, target, colors: teams.map((t) => t.color), pull, winner } satisfies TugState}
           fallback={<svg viewBox="0 0 600 260" className="mt-2 w-full" role="img" aria-label={`Rope ${pos === 0 ? "in the middle" : `${Math.abs(pos)} step${Math.abs(pos) === 1 ? "" : "s"} towards ${pos < 0 ? teams[0]!.name : teams[1]!.name}`}`}>

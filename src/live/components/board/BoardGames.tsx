@@ -45,7 +45,7 @@ const GAMES: { id: GameId; name: string; group: Group; text: string; teams: [num
     rules: { qTime: { label: "Time per kick", def: 10 } },
     text: "The teams take turns to shoot. A right answer scores; a wrong one and the keeper catches it. 5 kicks each, then sudden death." },
   { id: "car", name: "Car race", group: "Many teams at once", teams: [2, 4], icon: (p) => <Car {...p} />,
-    rules: { target: { label: "Length of the track", options: [8, 10, 12, 15, 20], def: 15 }, time: TIME(120) },
+    rules: { target: { label: "Length of the track", options: [6, 8, 10, 12, 15, 20], def: 10 }, time: TIME(120) },
     text: "Up to 4 cars racing. Every right answer is a burst of speed to overtake; three in a row is a double boost. First across the line wins." },
   { id: "boxing", name: "Boxing match", group: "Two teams, head to head", teams: [2, 2], icon: (p) => <Swords {...p} />,
     rules: { time: TIME(120) },
@@ -139,7 +139,8 @@ export function BoardGames({ activities }: { activities: Act[] }) {
   }, []);
   // Fetch the 3D games' code while the teacher sets up, so a game opens at once.
   useEffect(() => {
-    const t = window.setTimeout(() => { import("./three/scenes").catch(() => null); }, 1200);
+    // Right after the page has painted: on a slow connection the download needs the head start.
+    const t = window.setTimeout(() => { import("./three/scenes").catch(() => null); }, 300);
     return () => window.clearTimeout(t);
   }, []);
   useEffect(() => {
