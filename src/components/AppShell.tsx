@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
-import { Icon, rolesOf, sharedFetch, type Me } from "@/components/ui";
+import { clearApiCache, Icon, rolesOf, sharedFetch, type Me } from "@/components/ui";
 // Loaded after the page shows: the search box and the emergency banner are not needed for the first paint.
 const SearchPalette = dynamic(() => import("@/components/SearchPalette"), { ssr: false });
 const EmergencyBanner = dynamic(() => import("@/components/comms/NoticeBoard").then(m => m.EmergencyBanner), { ssr: false });
@@ -20,6 +20,9 @@ import { BrandMark } from "@/components/BrandMark";
 const BARE = [/^\/sign\//, /^\/login$/, /^\/join$/, /^\/signup$/, /^\/onboard$/, /^\/how-it-works$/, /^\/tour$/, /^\/features$/, /^\/company$/, /^\/guide$/,/^\/billing\//, /^\/student\/join$/, /^\/student\/waiting$/,/^\/r\//, /^\/g\//, /^\/exam\//, /^\/exam$/, /^\/auth\//, /^\/school\/gate\/kiosk/, /^\/school\/gate\/clock-code/, /^\/clock$/, /^\/results\/check\//, /^\/p\/[0-9a-f]{40}$/,/^\/school\/elections\/[^/]+\/kiosk/, /^\/demo$/, /^\/give\//, /^\/pay\//, /^\/apply\//, /^\/careers\//, /^\/enquire\//, /^\/visit\//, /^\/entrance\//, /^\/t\//, /^\/s\//, /^\/unsubscribe\//, /^\/alumni\//, /^\/v\//, /^\/n\//, /\/print$/, /\/transcript$/,
   // Live lessons: the projector view, students in a lesson or game, and guests joining by code are full screen.
   /^\/live\/present\//, /^\/live\/student\/(live|game)\//, /^\/live\/guest\//, /^\/live\/join/];
+
+/** The account this tab last showed, to notice a different one signing in. */
+let lastUser: string | null | undefined;
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -43,6 +46,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     sharedFetch("/api/me").then(r => r.json()).catch(() => ({})).then(async (j: Me) => {
       // Design review builds show the shell with a sample head teacher.
       if (process.env.NEXT_PUBLIC_DESIGN_PREVIEW === "1" && pathname.startsWith("/design-preview") && !j?.profile) { setMe(PREVIEW_ME); return; }
+      // Another account in this tab (signed out and in again): drop the last one's saved answers.
+      if (lastUser !== undefined && lastUser !== (j.user?.id ?? null)) clearApiCache();
+      lastUser = j.user?.id ?? null;
       setMe(j);
       if (j.user?.id) claimDevice(j.user.id);
       // The school's own colour across the app (Synergy Swift's public pages keep theirs).
@@ -88,7 +94,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   // Keep the session's access grant fresh while the page is open (schools that restrict staff access).
   useEffect(() => {
     if (bare || !me?.profile) return;
-    const t = setInterval(() => { if (document.visibilityState === "visible") fetch("/api/me").catch(() => {}); }, 5 * 60_000);
+    const t = setInterval(() => { if (document.visibilityState === "visible") sharedFetch("/api/me", 0).catch(() => {}); }, 5 * 60_000);
     return () => clearInterval(t);
   }, [bare, me?.profile]);
   // Sign out after the school's idle time, with a one-minute warning.
@@ -208,6 +214,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
 /** Signs out of this browser. The sign-in library is loaded only when it is needed, not with every page. */
 async function endSession() {
+  // Nothing of this account's stays in the tab for whoever signs in next.
+  clearApiCache();
   const { createClient } = await import("@/lib/supabase/client");
   await createClient().auth.signOut();
 }

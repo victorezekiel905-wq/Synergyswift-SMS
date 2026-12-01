@@ -18,10 +18,11 @@ const sans = localFont({ variable: "--font-sans", display: "swap", fallback: ["s
   { path: "./fonts/ibm-plex-sans-latin-500-normal.woff2", weight: "500", style: "normal" },
   { path: "./fonts/ibm-plex-sans-latin-600-normal.woff2", weight: "600", style: "normal" },
   { path: "./fonts/ibm-plex-sans-latin-700-normal.woff2", weight: "700", style: "normal" }] });
-const serif = localFont({ variable: "--font-serif", display: "swap", fallback: ["Georgia", "serif"], src: [
+// Titles and codes only: not fetched ahead of the page (on a slow line that delays the page's own code).
+const serif = localFont({ variable: "--font-serif", display: "swap", preload: false, fallback: ["Georgia", "serif"], src: [
   { path: "./fonts/ibm-plex-serif-latin-500-normal.woff2", weight: "500", style: "normal" },
   { path: "./fonts/ibm-plex-serif-latin-600-normal.woff2", weight: "600", style: "normal" }] });
-const mono = localFont({ variable: "--font-mono", display: "swap", fallback: ["ui-monospace", "monospace"], src: [
+const mono = localFont({ variable: "--font-mono", display: "swap", preload: false, fallback: ["ui-monospace", "monospace"], src: [
   { path: "./fonts/ibm-plex-mono-latin-400-normal.woff2", weight: "400", style: "normal" },
   { path: "./fonts/ibm-plex-mono-latin-500-normal.woff2", weight: "500", style: "normal" }] });
 

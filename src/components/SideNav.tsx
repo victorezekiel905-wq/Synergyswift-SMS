@@ -1,11 +1,26 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Icon } from "@/components/ui";
 import { activeHref, type NavGroup, type NavLink } from "@/lib/nav";
 
 const read = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
 const write = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage blocked */ } };
+
+/**
+ * Loads a page the moment someone shows they are going to open it (the pointer comes over the
+ * link, a finger touches it, or it gets keyboard focus): the click then opens at once, even on a
+ * slow connection. Only the page asked for is fetched, once, never the whole menu in the background.
+ */
+export function useIntentPrefetch() {
+  const router = useRouter();
+  const done = useRef(new Set<string>());
+  return (href: string) => {
+    const go = () => { if (done.current.has(href)) return; done.current.add(href); try { router.prefetch(href); } catch { /* prefetch is only a speed-up */ } };
+    return { onPointerEnter: go, onTouchStart: go, onFocus: go };
+  };
+}
 
 /** Big menus are split into modules across the top bar; short ones (parents, students, the platform) stay one list. */
 export const tabbedNav = (groups: NavGroup[]) => groups.length > 1 && groups.reduce((n, g) => n + g.links.length, 0) > 12;
@@ -47,6 +62,7 @@ export default function SideNav({ groups, path, userKey, module }: { groups: Nav
   const togglePin = (href: string) => { const n = pins.includes(href) ? pins.filter(x => x !== href) : [...pins, href].slice(-8); setPins(n); write(pinKey, n); };
   const pinned = pins.map(h => links.find(l => l.href === h)).filter(Boolean) as NavLink[];
   const chosen = module ? groups.find(g => g.id === module) : undefined;
+  const intent = useIntentPrefetch();
 
   const row = (l: NavLink, inPins = false) => {
     const on = l.href === current;
@@ -54,8 +70,9 @@ export default function SideNav({ groups, path, userKey, module }: { groups: Nav
     return (
       <li key={`${inPins ? "p" : ""}${l.href}`} className="group relative">
         {/* No background preloading: dozens of menu links each fetching their page on every visit
-            load the server and look like a bot to the security check in front of it. */}
-        <Link href={l.href} prefetch={false} aria-current={on ? "page" : undefined} title={l.hint}
+            load the server and look like a bot to the security check in front of it. A page is
+            loaded only when someone is about to open it (useIntentPrefetch). */}
+        <Link href={l.href} prefetch={false} {...intent(l.href)} aria-current={on ? "page" : undefined} title={l.hint}
           className={"relative block rounded-md py-[7px] pl-3 pr-8 text-[13.5px] leading-5 transition-colors " + (on
             ? "bg-slate-100 font-medium text-slate-900 before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-full before:bg-brand-600"
             : "text-slate-600 hover:bg-slate-50 hover:text-slate-900")}>
@@ -116,13 +133,14 @@ export default function SideNav({ groups, path, userKey, module }: { groups: Nav
 
 /** Phone bar with the four everyday places and the full menu. */
 export function BottomBar({ items, path, onMenu }: { items: { href: string; label: string; icon: string }[]; path: string; onMenu: () => void }) {
+  const intent = useIntentPrefetch();
   if (!items.length) return null;
   return (
     <nav aria-label="Quick" className="fixed inset-x-0 bottom-0 z-30 grid border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden" style={{ gridTemplateColumns: `repeat(${items.length + 1}, minmax(0, 1fr))` }}>
       {items.map(i => {
         const on = path === i.href || path.startsWith(i.href + "/");
         return (
-          <Link key={i.href} href={i.href} prefetch={false} aria-current={on ? "page" : undefined} className={"flex flex-col items-center gap-0.5 py-2 text-[11px] " + (on ? "font-semibold text-brand-700" : "text-slate-600")}>
+          <Link key={i.href} href={i.href} prefetch={false} {...intent(i.href)} aria-current={on ? "page" : undefined} className={"flex flex-col items-center gap-0.5 py-2 text-[11px] " + (on ? "font-semibold text-brand-700" : "text-slate-600")}>
             <Icon name={i.icon as "home"} className="h-5 w-5" />{i.label}
           </Link>
         );

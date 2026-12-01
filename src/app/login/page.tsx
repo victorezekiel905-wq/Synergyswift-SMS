@@ -6,6 +6,7 @@ import { signInEmail, isUsernameEmail } from "@/lib/login-name";
 import SsoButtons, { ssoEnabled } from "@/components/auth/SsoButtons";
 import PhoneLogin from "@/components/auth/PhoneLogin";
 import { Monogram } from "@/components/AppShell";
+import { clearApiCache } from "@/components/ui";
 
 // Why someone was sent back to sign in (?error=…).
 const REASONS: Record<string, string> = {
@@ -40,6 +41,8 @@ export default function LoginPage() {
   const [info, setInfo] = useState<string | null>(null);
   const [unconfirmed, setUnconfirmed] = useState(false);
   useEffect(() => {
+    // Whoever signs in next never sees answers saved for the last account in this tab.
+    clearApiCache();
     // The sign-in library downloads right after the form shows, so "Sign in" never waits for it.
     warmBrowserClient();
     const as = new URLSearchParams(window.location.search).get("as");

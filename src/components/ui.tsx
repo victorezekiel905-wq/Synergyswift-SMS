@@ -8,35 +8,90 @@ import { isSecurityCheck, announceSecurityCheck, SECURITY_CHECK_TEXT, freshReloa
  * Every page asks /api/me ("who am I") in its frame and often again in the page itself; this makes it
  * one trip to the server. The original answer is never read, each caller gets its own copy (clone).
  */
-const sharedRequests = new Map<string, { at: number; p: Promise<Response> }>();
+const sharedRequests = new Map<string, { at: number; p: Promise<Response>; ok?: boolean }>();
 const SHARED = new Set(["/api/me"]);
-export function sharedFetch(url: string, ttlMs = 5_000): Promise<Response> {
+/**
+ * "Who am I" changes rarely, and pages wait for it before asking for their own data. A good answer
+ * serves every page at once; when it is over 30 seconds old it is still used, but a fresh one is
+ * fetched behind it for the next page (never older than 10 minutes). The server checks permissions
+ * on every request anyway; this only spares a round trip.
+ */
+const SHARED_TTL: Record<string, number> = { "/api/me": 30_000 };
+const SHARED_STALE_MAX: Record<string, number> = { "/api/me": 10 * 60_000 };
+export function sharedFetch(url: string, ttlMs = SHARED_TTL[url] ?? 5_000): Promise<Response> {
   const now = Date.now();
   const hit = sharedRequests.get(url);
-  if (!hit || now - hit.at > ttlMs) {
+  const start = () => {
     const ctl = new AbortController();
     const timer = window.setTimeout(() => ctl.abort(), 40_000);
     const p = fetch(url, { cache: "no-store", signal: ctl.signal }).finally(() => window.clearTimeout(timer));
-    p.catch(() => { if (sharedRequests.get(url)?.p === p) sharedRequests.delete(url); });
-    sharedRequests.set(url, { at: now, p });
-    return p.then(r => r.clone());
+    const entry: { at: number; p: Promise<Response>; ok?: boolean } = { at: now, p };
+    p.then(r => { entry.ok = r.ok; }, () => { if (sharedRequests.get(url) === entry) sharedRequests.delete(url); });
+    return entry;
+  };
+  if (!hit || ttlMs <= 0 || now - hit.at > ttlMs) {
+    const stale = SHARED_STALE_MAX[url];
+    if (hit?.ok && stale && ttlMs > 0 && now - hit.at <= stale) {
+      // Answer at once with the last good reply; the fresh one replaces it when it arrives
+      // (marked as asked now, so pages opened meanwhile don't each send another).
+      hit.at = now;
+      const fresh = start();
+      fresh.p.then(r => { if (r.ok) sharedRequests.set(url, fresh); }, () => {});
+      return hit.p.then(r => r.clone());
+    }
+    const entry = start();
+    sharedRequests.set(url, entry);
+    return entry.p.then(r => r.clone());
   }
   return hit.p.then(r => r.clone());
 }
 
-/** Fetch JSON with loading / error state. `reload()` re-fetches. */
+/**
+ * The last answer for each address, in this tab's memory only (never stored on the device). Going
+ * back to a page shows it at once while the fresh answer loads, which replaces it as soon as it
+ * arrives, so nothing old stays on screen. Kept for 10 minutes, at most 80 addresses, and wiped
+ * on sign-out (clearApiCache).
+ */
+const apiCache = new Map<string, { at: number; data: unknown }>();
+const CACHE_MS = 10 * 60_000;
+const cached = (url: string | null) => {
+  if (!url) return undefined;
+  const hit = apiCache.get(url);
+  if (!hit) return undefined;
+  if (Date.now() - hit.at > CACHE_MS) { apiCache.delete(url); return undefined; }
+  return hit;
+};
+const remember = (url: string, data: unknown) => {
+  apiCache.delete(url);
+  apiCache.set(url, { at: Date.now(), data });
+  if (apiCache.size > 80) apiCache.delete(apiCache.keys().next().value!);
+};
+/** Forgets every saved answer (sign-out, another account). */
+export function clearApiCache() { apiCache.clear(); sharedRequests.clear(); }
+
+/**
+ * Fetch JSON with loading / error state. `reload()` re-fetches. A page opened before shows its last
+ * answer at once (`loading` stays false, `refreshing` is true) while the fresh one loads.
+ */
 export function useApi<T>(url: string | null, deps: unknown[] = []) {
-  const [data, setData] = useState<T | null>(null);
+  const [data, setData] = useState<T | null>(() => (cached(url)?.data as T | undefined) ?? null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(Boolean(url));
+  const [loading, setLoading] = useState<boolean>(Boolean(url) && !cached(url));
+  const [refreshing, setRefreshing] = useState(false);
   // Only the newest request may change the page: on a slow server an older load (say, the first one)
   // can finish after a reload, and would otherwise put back the list from before a save.
   const seq = useRef(0);
+  const shownFor = useRef<string | null>(null);
   const reload = useCallback(async () => {
     if (!url) return;
     const mine = ++seq.current;
     const current = () => mine === seq.current;
-    setLoading(true);
+    // Shown at once from the last visit; the request below brings it up to date.
+    // (Only on arriving at an address: a reload after a save shows its usual loading state.)
+    const hit = shownFor.current !== url ? cached(url) : undefined;
+    shownFor.current = url;
+    if (hit) { setData(hit.data as T); setRefreshing(true); }
+    else setLoading(true);
     // A request that never answers (a dropped connection) is given up after 40 seconds, so the page
     // shows what happened and can be tried again instead of loading for ever.
     const ctl = new AbortController();
@@ -47,18 +102,18 @@ export function useApi<T>(url: string | null, deps: unknown[] = []) {
       if (isSecurityCheck(r)) { announceSecurityCheck(); setError(SECURITY_CHECK_TEXT); return; }
       const j = await r.json().catch(() => ({}));
       if (!current()) return;
-      if (!r.ok) { setError(j.error ?? `Request failed (${r.status})`); setData(null); }
-      else { setError(null); setData(j as T); }
+      if (!r.ok) { setError(j.error ?? `Request failed (${r.status})`); setData(null); apiCache.delete(url); }
+      else { setError(null); setData(j as T); remember(url, j); }
     } catch (e) {
       if (!current()) return;
       setError(ctl.signal.aborted ? "This is taking too long to load. Check the internet connection, then reload the page."
         : /failed to fetch|network|load failed/i.test((e as Error).message) ? "Could not reach the server. Check the internet connection, then reload the page."
         : (e as Error).message);
-    } finally { window.clearTimeout(timer); if (current()) setLoading(false); }
+    } finally { window.clearTimeout(timer); if (current()) { setLoading(false); setRefreshing(false); } }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, ...deps]);
   useEffect(() => { reload(); }, [reload]);
-  return { data, error, loading, reload, setData };
+  return { data, error, loading, refreshing, reload, setData };
 }
 
 /**

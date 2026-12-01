@@ -139,9 +139,19 @@ export function BoardGames({ activities }: { activities: Act[] }) {
   }, []);
   // Fetch the 3D games' code while the teacher sets up, so a game opens at once.
   useEffect(() => {
-    // Right after the page has painted: on a slow connection the download needs the head start.
-    const t = window.setTimeout(() => { import("./three/scenes").catch(() => null); }, 300);
-    return () => window.clearTimeout(t);
+    // As soon as the page itself has finished loading and the browser is free: early enough to be ready
+    // when a game starts, never competing with the page's own files on a slow connection.
+    let t = 0;
+    const go = () => {
+      const idle = (window as { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+      t = idle ? idle(() => { import("./three/scenes").catch(() => null); }, { timeout: 2000 }) : window.setTimeout(() => { import("./three/scenes").catch(() => null); }, 200);
+    };
+    if (document.readyState === "complete") go(); else window.addEventListener("load", go, { once: true });
+    return () => {
+      window.removeEventListener("load", go);
+      const cancel = (window as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+      if (cancel) cancel(t); else window.clearTimeout(t);
+    };
   }, []);
   useEffect(() => {
     const on = () => setFull(Boolean(document.fullscreenElement));
