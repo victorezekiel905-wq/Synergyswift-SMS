@@ -1,6 +1,6 @@
 import Link from "next/link";
-import { SiteHeader, SiteFooter, SectionTitle } from "@/components/site/SiteChrome";
-import { COMPANY } from "@/lib/company";
+import { SiteHeader, SiteFooter, SectionTitle, SocialLinks } from "@/components/site/SiteChrome";
+import { COMPANY, SOCIAL } from "@/lib/company";
 
 export const metadata = {
   title: "Company details · Synergy Swift",
@@ -15,7 +15,12 @@ export default function CompanyPage() {
     ["Company type", COMPANY.type],
     ["Incorporated", `${COMPANY.incorporatedLabel}, under the ${COMPANY.law}`],
     ["Registered with", "Corporate Affairs Commission (CAC), Nigeria"],
-    ["Registered office", <span key="addr">{COMPANY.registeredAddress.map((l) => <span key={l} className="block">{l}</span>)}</span>]
+    ["Registered office", <span key="addr">{COMPANY.registeredAddress.map((l) => <span key={l} className="block">{l}</span>)}</span>],
+    ["Website", <a key="web" href="https://synergyswift.com" className="text-brand-700">synergyswift.com</a>],
+    ["Social media", <span key="social" className="block space-y-1">{SOCIAL.map(s => (
+      <span key={s.id} className="block"><span className="text-slate-500">{s.label}: </span>
+        <a href={s.url} target="_blank" rel="noopener noreferrer" className="text-brand-700">{s.handle}</a></span>))}
+      <SocialLinks className="pt-2" /></span>]
   ];
   return (
     <div className="min-h-screen bg-white text-slate-900">

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { BrandMark } from "@/components/BrandMark";
-import { COMPANY, registeredAddress } from "@/lib/company";
+import { COMPANY, registeredAddress, SOCIAL } from "@/lib/company";
 
 /** The public site's few menus. "Join a class" is for students with a lesson code: no account needed. */
 const NAV: [string, string][] = [["/features", "Features"], ["/tour", "Take a tour"], ["/live/join", "Join a class"]];
@@ -59,6 +59,7 @@ export function SiteFooter() {
         <div>
           <Wordmark small />
           <p className="mt-4 max-w-xs leading-relaxed text-slate-500">School management and learning for primary and secondary schools.</p>
+          <SocialLinks className="mt-5" />
         </div>
         {cols.map(([title, links]) => (
           <div key={title}>
@@ -77,6 +78,30 @@ export function SiteFooter() {
         </div>
       </div>
     </footer>
+  );
+}
+
+/** The brand marks, drawn small and in one colour (they take the text colour). */
+const SOCIAL_ICONS: Record<(typeof SOCIAL)[number]["id"], React.ReactNode> = {
+  facebook: <path d="M13.5 21v-7.5h2.6l.4-3h-3V8.6c0-.9.3-1.5 1.5-1.5h1.6V4.4c-.3 0-1.2-.1-2.3-.1-2.3 0-3.8 1.4-3.8 3.9v2.3H7.9v3h2.6V21h3z" fill="currentColor" />,
+  instagram: <g fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="3.5" y="3.5" width="17" height="17" rx="4.5" /><circle cx="12" cy="12" r="3.8" /><circle cx="17.2" cy="6.8" r="0.6" fill="currentColor" stroke="none" /></g>,
+  tiktok: <path d="M16.6 5.8a4.3 4.3 0 0 1-1-2.8h-3v12.2a2.6 2.6 0 1 1-2.6-2.6c.3 0 .5 0 .8.1V9.6a5.7 5.7 0 0 0-.8-.1 5.7 5.7 0 1 0 5.7 5.7V9.1a7.3 7.3 0 0 0 4.3 1.4V7.4a4.3 4.3 0 0 1-3.4-1.6z" fill="currentColor" />,
+  linkedin: <g fill="currentColor"><rect x="4" y="9" width="3.4" height="11" rx="0.5" /><circle cx="5.7" cy="5.7" r="2" /><path d="M10 9h3.2v1.6c.5-.9 1.7-1.9 3.6-1.9 3.4 0 4 2.2 4 5.1V20h-3.4v-5.4c0-1.3 0-2.9-1.8-2.9s-2.1 1.4-2.1 2.8V20H10V9z" /></g>
+};
+
+/** Synergy Swift on social media: one icon per page, each opening in a new tab. */
+export function SocialLinks({ className = "", onDark = false }: { className?: string; onDark?: boolean }) {
+  return (
+    <ul aria-label="Synergy Swift on social media" className={`flex items-center gap-2 ${className}`}>
+      {SOCIAL.map(s => (
+        <li key={s.id}>
+          <a href={s.url} target="_blank" rel="noopener noreferrer" aria-label={`${s.label}: ${s.handle}`} title={`${s.label} · ${s.handle}`}
+            className={`grid h-9 w-9 place-items-center rounded-full no-underline transition-colors ${onDark ? "bg-white/10 text-white hover:bg-white/20" : "bg-slate-100 text-slate-600 hover:bg-navy hover:text-white"}`}>
+            <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" aria-hidden>{SOCIAL_ICONS[s.id]}</svg>
+          </a>
+        </li>
+      ))}
+    </ul>
   );
 }
 

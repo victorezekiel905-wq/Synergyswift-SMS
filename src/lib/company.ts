@@ -19,6 +19,14 @@ export const COMPANY = {
   verifyUrl: "https://search.cac.gov.ng/home"
 } as const;
 
+/** Synergy Swift's official social media pages (shown as icons in the site footer). */
+export const SOCIAL = [
+  { id: "facebook", label: "Facebook", handle: "Synergy Swift", url: "https://www.facebook.com/profile.php?id=61573448436346" },
+  { id: "instagram", label: "Instagram", handle: "@synergy_swift", url: "https://www.instagram.com/synergy_swift" },
+  { id: "tiktok", label: "TikTok", handle: "@synergyswift", url: "https://www.tiktok.com/@synergyswift" },
+  { id: "linkedin", label: "LinkedIn", handle: "Synergy Swift Technology Limited", url: "https://www.linkedin.com/company/106315286" }
+] as const;
+
 /** "Synergy Swift Technology Limited (RC 9979873)": for invoices, emails and documents. */
 export const companyLine = `${COMPANY.legalName} (RC ${COMPANY.rcNumber})`;
 
