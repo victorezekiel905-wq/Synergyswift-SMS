@@ -2,7 +2,7 @@ import { forgetSchoolData } from "@/lib/school";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireCtx, ROLES, readJson, jsonError } from "@/lib/auth";
-import { schoolCached } from "@/lib/shared-cache";
+import { schoolCached, audienceOf } from "@/lib/shared-cache";
 import { jsonWithEtag } from "@/lib/http-json";
 import { fetchAllSafe } from "@/lib/fetch-all";
 
@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
   const tid = ctx.tenant.id;
   // The school's classes, subjects, teachers and class sizes: staff only (checked above), and every member
   // of staff may read all of them, so the answer is read once and shared by the school's staff.
-  const base = await schoolCached({ tenant: tid, key: "structure", tables: ["class_groups", "subjects", "subject_offerings", "users", "students", "departments"] }, async () => {
+  const base = await schoolCached({ tenant: tid, audience: audienceOf(ctx.roles), key: "structure", tables: ["class_groups", "subjects", "subject_offerings", "users", "students", "departments"] }, async () => {
     const [groups, subjects, offerings, teachers, students, departments] = await Promise.all([
       ctx.sb.from("class_groups").select("id,name,level,form_teacher_id,scheme_id").eq("tenant_id", tid).order("level").order("name"),
       ctx.sb.from("subjects").select("id,name,code,department_id").eq("tenant_id", tid).order("name"),

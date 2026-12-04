@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireCtx, ROLES, readJson, jsonError } from "@/lib/auth";
 import { generateTimetable, adjacentPeriods, type Placed, type Requirement } from "@/lib/timetable";
-import { schoolCached } from "@/lib/shared-cache";
+import { schoolCached, audienceOf } from "@/lib/shared-cache";
 import { jsonWithEtag } from "@/lib/http-json";
 
 const ROOM_KINDS = ["classroom", "lab", "ict", "hall", "library", "sports", "music", "art", "other"] as const;
@@ -19,7 +19,7 @@ export async function GET(req: NextRequest) {
   const tid = ctx.tenant.id;
   // A school's periods and timetable are the same for everyone in it (every member may read them; the
   // teachers' names come from staff accounts, which every member may see): read once, shared by all.
-  const periods = await schoolCached({ tenant: tid, key: "tt:periods", tables: TT_PERIODS }, async () =>
+  const periods = await schoolCached({ tenant: tid, audience: audienceOf(ctx.roles), key: "tt:periods", tables: TT_PERIODS }, async () =>
     (await ctx.sb.from("timetable_periods").select("*").eq("tenant_id", tid).order("position")).data ?? []);
   const sel = "id,class_group_id,day,period_id,subject_id,teacher_id,room,room_id,locked,subjects(name),class_groups(name),users(full_name)";
   let cg = u.searchParams.get("class_group_id");
@@ -31,7 +31,7 @@ export async function GET(req: NextRequest) {
   }
   if (cg || teacher) {
     if (!UUID.test(cg ?? teacher ?? "")) return jsonWithEtag({ periods, entries: [] });   // as before: no such class, no lessons
-    const entries = await schoolCached({ tenant: tid, key: cg ? `tt:class:${cg}` : `tt:teacher:${teacher}`, tables: TT_ENTRIES }, async () => {
+    const entries = await schoolCached({ tenant: tid, audience: audienceOf(ctx.roles), key: cg ? `tt:class:${cg}` : `tt:teacher:${teacher}`, tables: TT_ENTRIES }, async () => {
       let q = ctx.sb.from("timetable_entries").select(sel).eq("tenant_id", tid);
       q = cg ? q.eq("class_group_id", cg) : q.eq("teacher_id", teacher);
       return (await q).data ?? [];
@@ -40,7 +40,7 @@ export async function GET(req: NextRequest) {
   }
   if (!ROLES.staff.some(r => ctx.roles.has(r))) return jsonError("forbidden", 403);
   // The whole school's timetable: staff only (checked above), the same for every member of staff.
-  const all = await schoolCached({ tenant: tid, key: "tt:all", tables: [...TT_ENTRIES, "subject_offerings", "rooms", "teacher_unavailability"] }, async () => {
+  const all = await schoolCached({ tenant: tid, audience: audienceOf(ctx.roles), key: "tt:all", tables: [...TT_ENTRIES, "subject_offerings", "rooms", "teacher_unavailability"] }, async () => {
     const [{ data: offerings }, { data: entries }, { data: rooms }, { data: unavailable }, { data: classes }] = await Promise.all([
       ctx.sb.from("subject_offerings").select("id,class_group_id,subject_id,teacher_id,periods_per_week,doubles,room_kind,subjects(name),class_groups(name),users(full_name)").eq("tenant_id", tid),
       ctx.sb.from("timetable_entries").select(sel).eq("tenant_id", tid),

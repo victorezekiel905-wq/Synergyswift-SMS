@@ -8,7 +8,9 @@
  *     changes, or its time runs out.
  *
  * Why it stays correct
- *   - Every key starts with the school (tenant). One school's answer can never reach another school.
+ *   - Every key starts with the school (tenant) and the group asking (staff, students, parents). One school's
+ *     answer can never reach another school, and staff, students and parents never share an answer, even
+ *     where the database would show them the same rows today: if those rules change, nothing can leak.
  *   - Each entry names the tables it was read from. A database trigger (migration 11400) bumps a version
  *     for (school, table) on every change, made anywhere; each server looks for new versions about once
  *     a second and drops what changed, so both servers stay in step within about a second.
@@ -145,21 +147,36 @@ function store(k: string, value: unknown, deps: string[], vers: number[], ttl: n
   }
 }
 
+/** The group a person's answers are shared within: staff, students or parents (never across them). */
+export function audienceOf(roles: ReadonlySet<string> | readonly string[]): "staff" | "student" | "parent" | "member" {
+  const r = new Set(roles);
+  if (STAFF_ROLES.some(x => r.has(x))) return "staff";
+  if (r.has("student")) return "student";
+  if (r.has("parent")) return "parent";
+  return "member";
+}
+const STAFF_ROLES = ["teacher", "school_admin", "it_admin", "platform_admin", "principal", "bursar", "librarian", "hr_manager", "qa_officer", "gate_officer",
+  "transport_officer", "hostel_warden", "nurse", "admissions_officer", "cashier", "counsellor", "exam_officer"];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
- * A school's answer, read once and shared.
- * @param o.tenant  the school: always part of the key
+ * A school's answer, read once and shared within one group of that school.
+ * @param o.tenant    the school: always part of the key
+ * @param o.audience  who may share it (audienceOf the person's roles): always part of the key
  * @param o.key     what is asked (include everything that changes the answer: class, teacher, date…)
  * @param o.tables  every table the answer is read from (a change to any of them drops it)
  * @param o.ttlMs   the most it is kept even without a change (default one minute)
  * @param o.size    for values JSON cannot measure (a Map): their approximate size in bytes
  */
 export async function schoolCached<T>(
-  o: { tenant: string; key: string; tables: readonly string[]; ttlMs?: number; size?: (v: T) => number },
+  o: { tenant: string; audience: ReturnType<typeof audienceOf>; key: string; tables: readonly string[]; ttlMs?: number; size?: (v: T) => number },
   load: () => Promise<T>
 ): Promise<T> {
+  // No school, no sharing: an answer is never kept under a missing or malformed school.
+  if (!UUID.test(o.tenant)) return load();
   startFollowing();
   const ttl = Math.min(o.ttlMs ?? 60_000, following() ? Number.POSITIVE_INFINITY : FALLBACK_TTL);
-  const k = `${o.tenant}|${o.key}`;
+  const k = `${o.tenant}|${o.audience}|${o.key}`;
   const deps = o.tables.map(t => vkey(o.tenant, t));
   const fresh = await freshRequested();
   if (fresh) stats.fresh++;

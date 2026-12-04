@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { schoolCached } from "@/lib/shared-cache";
+import { schoolCached, audienceOf } from "@/lib/shared-cache";
 import { jsonWithEtag } from "@/lib/http-json";
 import { z } from "zod";
 import { requireCtx, ROLES, readJson, jsonError } from "@/lib/auth";
@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
   // Staff all see every event and every consent: one shared read for the school's staff. Families see
   // only their own children's consents, so theirs is read with their own permissions, every time.
   if (ROLES.staff.some(r => ctx.roles.has(r))) {
-    return jsonWithEtag(await schoolCached({ tenant: tid, key: "events:staff", tables: ["school_events", "event_responses"], ttlMs: 5 * 60_000 }, list));
+    return jsonWithEtag(await schoolCached({ tenant: tid, audience: audienceOf(ctx.roles), key: "events:staff", tables: ["school_events", "event_responses"], ttlMs: 5 * 60_000 }, list));
   }
   return jsonWithEtag(await list());
 }
