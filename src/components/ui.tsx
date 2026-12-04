@@ -2,6 +2,14 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { notify, noticeFor } from "@/components/Toaster";
 import { isSecurityCheck, announceSecurityCheck, SECURITY_CHECK_TEXT, freshReload } from "@/lib/client-errors";
+import { apiGet, installWriteTracker, onWrite } from "@/lib/api-client";
+
+// Saves from anywhere in the app are noticed: the next reads ask the server for fresh data, and the
+// "who am I" answer kept below is read again (lib/api-client.ts).
+if (typeof window !== "undefined") {
+  installWriteTracker();
+  onWrite(() => sharedRequests.clear());
+}
 
 /**
  * One request shared by everything on the page that asks for the same address within a few seconds.
@@ -24,7 +32,7 @@ export function sharedFetch(url: string, ttlMs = SHARED_TTL[url] ?? 5_000): Prom
   const start = () => {
     const ctl = new AbortController();
     const timer = window.setTimeout(() => ctl.abort(), 40_000);
-    const p = fetch(url, { cache: "no-store", signal: ctl.signal }).finally(() => window.clearTimeout(timer));
+    const p = apiGet(url, { signal: ctl.signal }).finally(() => window.clearTimeout(timer));
     const entry: { at: number; p: Promise<Response>; ok?: boolean } = { at: now, p };
     p.then(r => { entry.ok = r.ok; }, () => { if (sharedRequests.get(url) === entry) sharedRequests.delete(url); });
     return entry;
@@ -52,7 +60,7 @@ export function sharedFetch(url: string, ttlMs = SHARED_TTL[url] ?? 5_000): Prom
  * arrives, so nothing old stays on screen. Kept for 10 minutes, at most 80 addresses, and wiped
  * on sign-out (clearApiCache).
  */
-const apiCache = new Map<string, { at: number; data: unknown }>();
+const apiCache = new Map<string, { at: number; data: unknown; etag?: string | null }>();
 const CACHE_MS = 10 * 60_000;
 const cached = (url: string | null) => {
   if (!url) return undefined;
@@ -61,9 +69,9 @@ const cached = (url: string | null) => {
   if (Date.now() - hit.at > CACHE_MS) { apiCache.delete(url); return undefined; }
   return hit;
 };
-const remember = (url: string, data: unknown) => {
+const remember = (url: string, data: unknown, etag?: string | null) => {
   apiCache.delete(url);
-  apiCache.set(url, { at: Date.now(), data });
+  apiCache.set(url, { at: Date.now(), data, etag });
   if (apiCache.size > 80) apiCache.delete(apiCache.keys().next().value!);
 };
 /** Forgets every saved answer (sign-out, another account). */
@@ -97,13 +105,18 @@ export function useApi<T>(url: string | null, deps: unknown[] = []) {
     const ctl = new AbortController();
     const timer = window.setTimeout(() => ctl.abort(), 40_000);
     try {
-      const r = SHARED.has(url) ? await sharedFetch(url) : await fetch(url, { cache: "no-store", signal: ctl.signal });
+      // The answer kept from last time, and its fingerprint: if nothing changed the server says so in a
+      // few bytes (304) instead of sending it all again. Other reads started now travel in one batch.
+      const kept = cached(url);
+      const r = SHARED.has(url) ? await sharedFetch(url)
+        : await apiGet(url, { signal: ctl.signal, headers: kept?.etag ? { "if-none-match": kept.etag } : undefined });
       if (!current()) return;
+      if (r.status === 304 && kept) { setError(null); setData(kept.data as T); remember(url, kept.data, kept.etag); return; }
       if (isSecurityCheck(r)) { announceSecurityCheck(); setError(SECURITY_CHECK_TEXT); return; }
       const j = await r.json().catch(() => ({}));
       if (!current()) return;
       if (!r.ok) { setError(j.error ?? `Request failed (${r.status})`); setData(null); apiCache.delete(url); }
-      else { setError(null); setData(j as T); remember(url, j); }
+      else { setError(null); setData(j as T); remember(url, j, r.headers.get("etag")); }
     } catch (e) {
       if (!current()) return;
       setError(ctl.signal.aborted ? "This is taking too long to load. Check the internet connection, then reload the page."

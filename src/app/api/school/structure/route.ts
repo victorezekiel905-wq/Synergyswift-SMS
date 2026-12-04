@@ -2,6 +2,9 @@ import { forgetSchoolData } from "@/lib/school";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireCtx, ROLES, readJson, jsonError } from "@/lib/auth";
+import { schoolCached } from "@/lib/shared-cache";
+import { jsonWithEtag } from "@/lib/http-json";
+import { fetchAllSafe } from "@/lib/fetch-all";
 
 /**
  * Class groups (arms), subjects, subject-teacher assignments and the staff list for pickers.
@@ -11,37 +14,43 @@ export async function GET(req: NextRequest) {
   const ctx = await requireCtx(ROLES.staff);
   if (ctx instanceof NextResponse) return ctx;
   const tid = ctx.tenant.id;
-  const [groups, subjects, offerings, teachers, students, departments] = await Promise.all([
-    ctx.sb.from("class_groups").select("id,name,level,form_teacher_id,scheme_id").eq("tenant_id", tid).order("level").order("name"),
-    ctx.sb.from("subjects").select("id,name,code,department_id").eq("tenant_id", tid).order("name"),
-    ctx.sb.from("subject_offerings").select("id,class_group_id,subject_id,teacher_id").eq("tenant_id", tid),
-    ctx.sb.from("users").select("id,full_name,email,role,extra_roles").eq("tenant_id", tid)
-      .not("role", "in", "(student,parent)").eq("active", true).order("full_name"),
-    ctx.sb.from("students").select("class_group_id").eq("tenant_id", tid).eq("status", "active"),
-    ctx.sb.from("departments").select("id,name,head_user_id").eq("tenant_id", tid).order("name")
-  ]);
+  // The school's classes, subjects, teachers and class sizes: staff only (checked above), and every member
+  // of staff may read all of them, so the answer is read once and shared by the school's staff.
+  const base = await schoolCached({ tenant: tid, key: "structure", tables: ["class_groups", "subjects", "subject_offerings", "users", "students", "departments"] }, async () => {
+    const [groups, subjects, offerings, teachers, students, departments] = await Promise.all([
+      ctx.sb.from("class_groups").select("id,name,level,form_teacher_id,scheme_id").eq("tenant_id", tid).order("level").order("name"),
+      ctx.sb.from("subjects").select("id,name,code,department_id").eq("tenant_id", tid).order("name"),
+      ctx.sb.from("subject_offerings").select("id,class_group_id,subject_id,teacher_id").eq("tenant_id", tid),
+      ctx.sb.from("users").select("id,full_name,email,role,extra_roles").eq("tenant_id", tid)
+        .not("role", "in", "(student,parent)").eq("active", true).order("full_name"),
+      // Every active student, page by page (one read stops at 1,000: big schools' class sizes were short).
+      fetchAllSafe<{ class_group_id: string | null }>(() => ctx.sb.from("students").select("class_group_id").eq("tenant_id", tid).eq("status", "active").order("id")),
+      ctx.sb.from("departments").select("id,name,head_user_id").eq("tenant_id", tid).order("name")
+    ]);
+    const counts: Record<string, number> = {};
+    for (const s of students) if (s.class_group_id) counts[s.class_group_id] = (counts[s.class_group_id] ?? 0) + 1;
+    return {
+      class_groups: (groups.data ?? []).map((g: any) => ({ ...g, students: counts[g.id] ?? 0 })) as any[],
+      subjects: subjects.data ?? [],
+      offerings: (offerings.data ?? []) as any[],
+      staff: teachers.data ?? [],
+      departments: departments.data ?? []
+    };
+  });
   let mine: Set<string> | null = null;
   if (new URL(req.url).searchParams.get("mine") === "1") {
-    // Before migration 8300 the check does not exist: show every class, as before.
+    // Before migration 8300 the check does not exist: show every class, as before. (Per person: not shared.)
     const { data: all, error: noRule } = await ctx.sb.rpc("sees_all_classes");
     if (!noRule && all !== true) {
       const { data: staff } = await ctx.sb.from("class_staff").select("class_group_id").eq("tenant_id", tid).eq("user_id", ctx.userId);
       mine = new Set<string>([
-        ...(groups.data ?? []).filter((g: any) => g.form_teacher_id === ctx.userId).map((g: any) => g.id),
-        ...(offerings.data ?? []).filter((o: any) => o.teacher_id === ctx.userId).map((o: any) => o.class_group_id),
+        ...base.class_groups.filter((g: any) => g.form_teacher_id === ctx.userId).map((g: any) => g.id),
+        ...base.offerings.filter((o: any) => o.teacher_id === ctx.userId).map((o: any) => o.class_group_id),
         ...(staff ?? []).map((s: any) => s.class_group_id)
       ]);
     }
   }
-  const counts: Record<string, number> = {};
-  for (const s of students.data ?? []) if (s.class_group_id) counts[s.class_group_id] = (counts[s.class_group_id] ?? 0) + 1;
-  return NextResponse.json({
-    class_groups: (groups.data ?? []).filter((g: any) => !mine || mine.has(g.id)).map((g: any) => ({ ...g, students: counts[g.id] ?? 0 })),
-    subjects: subjects.data ?? [],
-    offerings: offerings.data ?? [],
-    staff: teachers.data ?? [],
-    departments: departments.data ?? []
-  });
+  return jsonWithEtag(mine ? { ...base, class_groups: base.class_groups.filter((g: any) => mine!.has(g.id)) } : base);
 }
 
 const Body = z.discriminatedUnion("kind", [

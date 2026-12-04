@@ -17,7 +17,9 @@ const load = async () => {
   vi.resetModules();
   return import("@/components/ui");
 };
-const body = async (p: Promise<Response>) => (await (await p).json()) as { n: number };
+// A read waits a few milliseconds for others to join its batch (lib/api-client.ts): let the clock past that.
+const settle = async <T,>(p: Promise<T>) => { await vi.advanceTimersByTimeAsync(20); return p; };
+const body = async (p: Promise<Response>) => (await (await settle(p)).json()) as { n: number };
 
 describe("sharedFetch: one 'who am I' request for every page", () => {
   it("pages asking within 30 seconds share one request", async () => {
@@ -53,10 +55,10 @@ describe("sharedFetch: one 'who am I' request for every page", () => {
   it("an error reply is never reused as the stale answer", async () => {
     const { sharedFetch } = await load();
     reply = async () => new Response("{}", { status: 503 });
-    expect((await sharedFetch("/api/me")).status).toBe(503);
+    expect((await settle(sharedFetch("/api/me"))).status).toBe(503);
     vi.setSystemTime(Date.now() + 45_000);
     reply = async () => new Response(JSON.stringify({ n: calls }), { status: 200 });
-    const r = await sharedFetch("/api/me");
+    const r = await settle(sharedFetch("/api/me"));
     expect(r.status).toBe(200);
   });
 

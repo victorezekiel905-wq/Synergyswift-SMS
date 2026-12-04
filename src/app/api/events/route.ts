@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { schoolCached } from "@/lib/shared-cache";
+import { jsonWithEtag } from "@/lib/http-json";
 import { z } from "zod";
 import { requireCtx, ROLES, readJson, jsonError } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/service";
@@ -20,9 +22,17 @@ export async function GET(req: NextRequest) {
     const { data: responses } = await ctx.sb.from("event_responses").select("student_id,consent,note,responded_at,invoice_id,students(first_name,last_name,other_names,class_groups(name)),fee_invoices(status)").eq("event_id", id);
     return NextResponse.json({ event: ev, responses: responses ?? [] });
   }
-  const { data } = await ctx.sb.from("school_events").select("*,event_responses(consent)").eq("tenant_id", tid)
-    .gte("starts_at", new Date(Date.now() - 60 * 86400_000).toISOString()).order("starts_at").limit(300);
-  return NextResponse.json((data ?? []).map((e: any) => ({ ...e, yes: (e.event_responses ?? []).filter((r: any) => r.consent).length, no: (e.event_responses ?? []).filter((r: any) => !r.consent).length, event_responses: undefined })));
+  const list = async () => {
+    const { data } = await ctx.sb.from("school_events").select("*,event_responses(consent)").eq("tenant_id", tid)
+      .gte("starts_at", new Date(Date.now() - 60 * 86400_000).toISOString()).order("starts_at").limit(300);
+    return (data ?? []).map((e: any) => ({ ...e, yes: (e.event_responses ?? []).filter((r: any) => r.consent).length, no: (e.event_responses ?? []).filter((r: any) => !r.consent).length, event_responses: undefined }));
+  };
+  // Staff all see every event and every consent: one shared read for the school's staff. Families see
+  // only their own children's consents, so theirs is read with their own permissions, every time.
+  if (ROLES.staff.some(r => ctx.roles.has(r))) {
+    return jsonWithEtag(await schoolCached({ tenant: tid, key: "events:staff", tables: ["school_events", "event_responses"], ttlMs: 5 * 60_000 }, list));
+  }
+  return jsonWithEtag(await list());
 }
 
 const Body = z.discriminatedUnion("action", [

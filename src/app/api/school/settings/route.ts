@@ -1,12 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireCtx, ROLES, readJson, jsonError } from "@/lib/auth";
 import { TenantSettingsInput } from "@/lib/validators";
+import { schoolCached } from "@/lib/shared-cache";
+import { jsonWithEtag } from "@/lib/http-json";
 
 export async function GET() {
   const ctx = await requireCtx(ROLES.staff);
   if (ctx instanceof NextResponse) return ctx;
-  const { data } = await ctx.sb.from("tenant_settings").select("*").eq("tenant_id", ctx.tenant.id).maybeSingle();
-  return NextResponse.json({ tenant: ctx.tenant, settings: data ?? { tenant_id: ctx.tenant.id } });
+  // The school's settings row: the same for every member of staff (checked above); read once, shared.
+  const data = await schoolCached({ tenant: ctx.tenant.id, key: "settings:row", tables: ["tenant_settings"] }, async () =>
+    (await ctx.sb.from("tenant_settings").select("*").eq("tenant_id", ctx.tenant.id).maybeSingle()).data ?? null);
+  return jsonWithEtag({ tenant: ctx.tenant, settings: data ?? { tenant_id: ctx.tenant.id } });
 }
 
 const Settings = TenantSettingsInput;

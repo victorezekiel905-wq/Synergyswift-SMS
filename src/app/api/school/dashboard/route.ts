@@ -3,6 +3,8 @@ import { z } from "zod";
 import { requireCtx, ROLES, readJson, jsonError } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/service";
 import { normalizeLayout, SECTIONS } from "@/lib/dashboard-layout";
+import { schoolCached } from "@/lib/shared-cache";
+import { jsonWithEtag } from "@/lib/http-json";
 
 export const dynamic = "force-dynamic";
 
@@ -10,8 +12,10 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const ctx = await requireCtx(ROLES.staff);
   if (ctx instanceof NextResponse) return ctx;
-  const { data: st } = await ctx.sb.from("tenant_settings").select("*").eq("tenant_id", ctx.tenant.id).maybeSingle();
-  return NextResponse.json({ layout: normalizeLayout((st as any)?.dashboard_layout), can_edit: ROLES.admin.some(r => ctx.roles.has(r)) });
+  // The same settings row as /api/school/settings (one shared read for both).
+  const st = await schoolCached({ tenant: ctx.tenant.id, key: "settings:row", tables: ["tenant_settings"] }, async () =>
+    (await ctx.sb.from("tenant_settings").select("*").eq("tenant_id", ctx.tenant.id).maybeSingle()).data ?? null);
+  return jsonWithEtag({ layout: normalizeLayout((st as any)?.dashboard_layout), can_edit: ROLES.admin.some(r => ctx.roles.has(r)) });
 }
 
 const Body = z.object({ layout: z.object({

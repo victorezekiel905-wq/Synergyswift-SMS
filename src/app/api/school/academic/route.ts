@@ -2,17 +2,26 @@ import { forgetSchoolData } from "@/lib/school";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireCtx, ROLES, readJson, jsonError } from "@/lib/auth";
+import { schoolCached } from "@/lib/shared-cache";
+import { jsonWithEtag } from "@/lib/http-json";
 
 /** Academic sessions with their terms. */
 export async function GET() {
   const ctx = await requireCtx();
   if (ctx instanceof NextResponse) return ctx;
-  const { data, error } = await ctx.sb.from("academic_sessions")
-    .select("id,name,starts_on,ends_on,is_current,terms(id,name,position,starts_on,ends_on,next_term_begins,is_current)")
-    .eq("tenant_id", ctx.tenant.id).order("starts_on", { ascending: false, nullsFirst: false }).order("created_at", { ascending: false });
-  if (error) return jsonError(error.message);
-  for (const s of data ?? []) s.terms?.sort((a: any, b: any) => a.position - b.position);
-  return NextResponse.json(data ?? []);
+  // Sessions and terms: every member of the school may read them, so one shared read for all.
+  let sessions: any[];
+  try {
+    sessions = await schoolCached({ tenant: ctx.tenant.id, key: "academic", tables: ["academic_sessions", "terms"] }, async () => {
+      const { data, error } = await ctx.sb.from("academic_sessions")
+        .select("id,name,starts_on,ends_on,is_current,terms(id,name,position,starts_on,ends_on,next_term_begins,is_current)")
+        .eq("tenant_id", ctx.tenant.id).order("starts_on", { ascending: false, nullsFirst: false }).order("created_at", { ascending: false });
+      if (error) throw new Error(error.message);
+      for (const s of data ?? []) s.terms?.sort((a: any, b: any) => a.position - b.position);
+      return data ?? [];
+    });
+  } catch (e) { return jsonError((e as Error).message); }
+  return jsonWithEtag(sessions);
 }
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish();
