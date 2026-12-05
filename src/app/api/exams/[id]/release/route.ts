@@ -2,19 +2,25 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireCtx, ROLES, readJson, jsonError, denyUnless } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/service";
 import { loadQuestions, autoSubmitIfExpired } from "@/lib/exams/server";
-import { schemeFor, subjectPartsFor } from "@/lib/school";
+import { schemeFor, subjectPartsFor, studentName } from "@/lib/school";
+import { notifyGuardians } from "@/lib/notify";
+import { staffRows, enqueue, tryDispatch } from "@/lib/messaging/outbox";
+import { broadcast } from "@/lib/messaging/templates";
 
 /**
- * Releases results to students and (optionally) pushes each score into the
- * result sheet: score / max × component max, for the exam's term, subject
- * and assessment component.
+ * Sends an exam's results out: to the students' dashboards, to their parents (parent app),
+ * into the report card's score sheet (score / max × component max, for the exam's term,
+ * subject and assessment component), with a message to each when asked.
  */
 export async function POST(req: NextRequest, props: { params: Promise<{ id: string }> }) {
   const params = await props.params;
   const ctx = await requireCtx(ROLES.staff, "exams");
   if (ctx instanceof NextResponse) return ctx;
   { const denied = denyUnless(ctx, "exams.publish"); if (denied) return denied; }
-  const { push_to_results = false, release = true } = await readJson<{ push_to_results?: boolean; release?: boolean }>(req);
+  // release: students see their scores; to_parents: their parents too; push_to_results: into the
+  // report card's score sheet; notify: a message to each of them.
+  const { push_to_results = false, release = true, to_parents = false, notify = false } =
+    await readJson<{ push_to_results?: boolean; release?: boolean; to_parents?: boolean; notify?: boolean }>(req);
   const { data: exam } = await ctx.sb.from("exams").select("*").eq("tenant_id", ctx.tenant.id).eq("id", params.id).maybeSingle();
   if (!exam) return jsonError("not found", 404);
   const svc = createServiceClient();
@@ -54,6 +60,42 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
     }
     pushed = rows.length;
   }
-  if (release) await ctx.sb.from("exams").update({ results_released: true }).eq("id", exam.id);
-  return NextResponse.json({ released: release, pushed, skipped: skipped.length, still_running: running, pending_manual: pending });
+  if (release || to_parents) {
+    const patch: Record<string, unknown> = { results_released: true };
+    if (to_parents) patch.results_to_parents = true;
+    if (notify) patch.results_sent_at = new Date().toISOString();
+    const { error } = await ctx.sb.from("exams").update(patch).eq("id", exam.id);
+    if (error) return jsonError(/results_to_parents|results_sent_at/.test(error.message)
+      ? "Sending results to parents needs a database update: run \"Synergy Swift - Exam results to parents (run this).sql\" in Supabase, then try again."
+      : error.message);
+  }
+
+  // Messages: each student whose script is marked, and (when chosen) their parents.
+  let toStudents = 0, toParents = 0;
+  if (notify && (release || to_parents)) {
+    const graded = final.filter(a => a.status === "graded" && Number(a.max_score));
+    const subject = exam.subject_id ? (await svc.from("subjects").select("name").eq("id", exam.subject_id).maybeSingle()).data?.name ?? null : null;
+    const title = `${exam.title}${subject && !exam.title.toLowerCase().includes(subject.toLowerCase()) ? ` (${subject})` : ""}`;
+    const base = new URL(req.url).origin;
+    const rows = await staffRows(svc, { tenantId: ctx.tenant.id, userIds: graded.map(a => a.student_user_id), kind: "exam_result", refId: exam.id,
+      subject: `Your result: ${title}`, text: `Your result for ${title} is ready. Open your dashboard to see it.`, url: `${base}/student` });
+    if (rows.length) { await enqueue(svc, rows); toStudents = rows.length; }
+    if (to_parents && graded.length) {
+      const { data: studs } = await svc.from("students").select("id,user_id,first_name,last_name,other_names").eq("tenant_id", ctx.tenant.id).in("user_id", graded.map(a => a.student_user_id));
+      const byStudent = new Map((studs ?? []).map((s: any) => [s.id, s]));
+      const score = new Map(graded.map(a => [a.student_user_id, a]));
+      const r = await notifyGuardians(svc, {
+        tenantId: ctx.tenant.id, studentIds: [...byStudent.keys()] as string[], kind: "exam_result", refId: exam.id, createdBy: ctx.userId,
+        build: (brand, g, sid) => {
+          const s: any = byStudent.get(sid); const a: any = score.get(s.user_id);
+          const pct = Math.round((Number(a.total_score) / Number(a.max_score)) * 100);
+          return broadcast(brand, { guardianName: g.full_name, title: `${studentName(s)}: ${title}`,
+            body: `${studentName(s)} scored ${Number(a.total_score)} out of ${Number(a.max_score)} (${pct}%) in ${title}.\n\nSee it in the parent app: ${base}/parent` });
+        }
+      });
+      toParents = r.queued;
+    } else if (toStudents) await tryDispatch(svc, { budgetMs: 4000 });
+  }
+  return NextResponse.json({ released: release || to_parents, to_parents, pushed, skipped: skipped.length, still_running: running, pending_manual: pending,
+    messages: { students: toStudents, parents: toParents }, sent_before: Boolean(exam.results_sent_at) });
 }

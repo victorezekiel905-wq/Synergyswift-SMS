@@ -1,7 +1,7 @@
 "use client";
 import { Fragment, useEffect, useRef, useState, use } from "react";
 import Link from "next/link";
-import { useApi, send, Page, PageHeader, Tabs, Alert, Empty, Modal, Field, Badge, statusTone, fmtTime, Loading } from "@/components/ui";
+import { useApi, send, Page, PageHeader, Tabs, Alert, Empty, Modal, Field, Badge, statusTone, fmtTime, fmtDate, Loading } from "@/components/ui";
 import QuestionEditor, { blankQuestion, TYPE_LABELS, TYPE_GROUPS, type EditorQuestion, type QType } from "@/components/exams/QuestionEditor";
 import QuestionView from "@/components/exams/QuestionView";
 import { EXAM_TOOLS, TOOL_PRESETS, examTools } from "@/lib/exams/tools";
@@ -11,7 +11,7 @@ import AttachAnswers from "@/components/exams/AttachAnswers";
 
 type Exam = {
   id: string; title: string; instructions: string | null; status: string; duration_minutes: number; opens_at: string | null; closes_at: string | null;
-  access_code: string; class_group_id: string | null; subject_id: string | null; term_id: string | null; component_id: string | null; results_released: boolean;
+  access_code: string; class_group_id: string | null; subject_id: string | null; term_id: string | null; component_id: string | null; results_released: boolean; results_to_parents?: boolean; results_sent_at?: string | null;
   settings: Record<string, any>;
 };
 type Question = EditorQuestion & { id: string; position: number; topic?: string | null; difficulty?: string | null; bloom?: string | null; bank_question_id?: string | null };
@@ -564,24 +564,52 @@ function Marking({ exam, reload: reloadExam }: { exam: Exam; reload: () => void 
     setMsg({ ok: r.ok, text: r.ok ? `Saved. Total ${r.data.total_score}${r.data.pending ? `, ${r.data.pending} questions still to mark` : ""}.` : r.error ?? "failed" });
     reload();
   }
-  async function release(push: boolean) {
-    const r = await send(`/api/exams/${exam.id}/release`, { push_to_results: push, release: true });
-    setMsg({ ok: r.ok, text: r.ok ? `Results released to students.${push ? ` ${r.data.pushed} scores pushed to the report-card score sheet.` : ""}${r.data.still_running ? ` ${r.data.still_running} students are still writing.` : ""}` : r.error ?? "failed" });
+  // Send results: to the students' dashboards, their parents, the report card's score sheet, with a message.
+  const [sendTo, setSendTo] = useState({ parents: Boolean(exam.results_to_parents), report: false, notify: true });
+  const [sending, setSending] = useState(false);
+  async function release() {
+    const where = ["students' dashboards", sendTo.parents && "parents", sendTo.report && "the report card score sheet"].filter(Boolean).join(", ");
+    if (!confirm(`Send this exam's results to ${where}${sendTo.notify ? ", with a message to each" : ""}?${exam.results_sent_at && sendTo.notify ? "\n\nResults were already sent with a message before: they will get another." : ""}`)) return;
+    setSending(true);
+    const r = await send<{ pushed: number; still_running: number; pending_manual: number; messages: { students: number; parents: number } }>(`/api/exams/${exam.id}/release`,
+      { release: true, to_parents: sendTo.parents, push_to_results: sendTo.report, notify: sendTo.notify });
+    setSending(false);
+    const sent = r.ok ? r.data.messages.students + r.data.messages.parents : 0;
+    setMsg({ ok: r.ok, text: r.ok
+      ? [`Results sent to students' dashboards${sendTo.parents ? " and parents" : ""}.`,
+        sendTo.report ? `${r.data.pushed} score${r.data.pushed === 1 ? "" : "s"} put on the report card score sheet.` : "",
+        sendTo.notify ? `${sent} message${sent === 1 ? "" : "s"} sent (${r.data.messages.students} to students, ${r.data.messages.parents} to parents).` : "",
+        r.data.pending_manual ? `${r.data.pending_manual} script${r.data.pending_manual === 1 ? " still needs" : "s still need"} marking: send again once they are marked.` : "",
+        r.data.still_running ? `${r.data.still_running} student${r.data.still_running === 1 ? " is" : "s are"} still writing.` : ""].filter(Boolean).join(" ")
+      : r.error ?? "failed" });
     if (r.ok) { reload(); reloadExam(); }
   }
   async function remarkAll() {
     const r = await send<{ remarked: number; changed: number; pushed_scores_outdated: boolean }>(`/api/exams/${exam.id}/attempts`, { action: "remark_all" }, "PATCH");
     setMsg({ ok: r.ok, text: r.ok
-      ? `Marked ${r.data.remarked} script${r.data.remarked === 1 ? "" : "s"} again: ${r.data.changed ? `${r.data.changed} score${r.data.changed === 1 ? "" : "s"} changed.` : "no score changed."}${r.data.changed && r.data.pushed_scores_outdated ? " Use \"Release and push to report cards\" to update the score sheet." : ""}`
+      ? `Marked ${r.data.remarked} script${r.data.remarked === 1 ? "" : "s"} again: ${r.data.changed ? `${r.data.changed} score${r.data.changed === 1 ? "" : "s"} changed.` : "no score changed."}${r.data.changed && r.data.pushed_scores_outdated ? " Send the results again with \"Report card\" ticked to update the score sheet." : ""}`
       : r.error ?? "failed" });
     if (r.ok) reload();
   }
   const list = (data?.attempts ?? []).filter(a => ["submitted", "graded"].includes(a.status));
   return (
     <div>
+      <section className="card mb-4 p-4" aria-label="Send results">
+        <h3 className="text-sm font-semibold">Send results</h3>
+        <p className="mt-0.5 text-xs text-slate-500">When marking is done. Only marked scripts are sent; send again after marking the rest.</p>
+        <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-sm">
+          <label className="flex items-center gap-2"><input type="checkbox" checked disabled /> Students&apos; dashboards</label>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={sendTo.parents} onChange={e => setSendTo({ ...sendTo, parents: e.target.checked })} /> Parents (parent app)</label>
+          <label className="flex items-center gap-2" title="Each score, scaled to the result part chosen in Settings (for example CA1 out of 20), goes on the term score sheet the report card is made from.">
+            <input type="checkbox" checked={sendTo.report} onChange={e => setSendTo({ ...sendTo, report: e.target.checked })} /> Report card (term score sheet)</label>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={sendTo.notify} onChange={e => setSendTo({ ...sendTo, notify: e.target.checked })} /> Send a message{sendTo.parents ? " to students and parents" : " to students"}</label>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button className="btn btn-primary" disabled={sending} onClick={release}>{sending ? "Sending…" : exam.results_released ? "Send results again" : "Send results"}</button>
+          {exam.results_released && <span className="text-xs text-slate-500">Students can see their results{exam.results_to_parents ? "; so can parents" : ""}.{exam.results_sent_at ? ` Last sent with a message ${fmtDate(exam.results_sent_at)}.` : ""}</span>}
+        </div>
+      </section>
       <div className="mb-4 flex flex-wrap gap-2">
-        <button className="btn btn-primary" onClick={() => release(false)}>Release results to students</button>
-        <button className="btn btn-outline" onClick={() => confirm("Push every graded score into the term score sheet for the chosen component?") && release(true)}>Release and push to report cards</button>
         <button className="btn btn-outline" title="Marks every handed-in script again with the current answers. Your own marks are kept." onClick={() => confirm("Mark every handed-in script again with the current answer key? Marks you gave by hand are kept.") && remarkAll()}>Re-mark all scripts</button>
         <button className="btn btn-outline" disabled={Boolean(aiRun) || !list.some(a => waiting(a).length)} title="A mark and a comment for every written answer still to be marked, against each question's marking guide. Your own marks are kept."
           onClick={() => confirm(`Mark every unmarked theory answer with AI (${list.reduce((n, a) => n + waiting(a).length, 0)} answers)? Each gets a mark and a comment. Your own marks are kept, and students see nothing until you release the results.`) && aiMark(list)}>Mark all theory with AI</button>

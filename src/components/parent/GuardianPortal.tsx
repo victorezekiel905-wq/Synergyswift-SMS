@@ -21,6 +21,7 @@ type Overview = {
     results: { id: string; kind: "midterm" | "term"; term: string; average: number | null; position: number | null; class_size: number | null; access_token: string; published_at: string }[];
     pickup_codes: { id: string; delegate_name: string | null; expires_at: string }[];
     loans: { title: string; due_at: string }[];
+    exams?: { exam_id: string; title: string; subject: string | null; score: number; max: number; percent: number; at: string | null }[];
     glance?: GlanceData | null;
     points?: { week: number; recent: { skill_name: string; points: number; note: string | null; created_at: string }[] };
     story?: { id: string; body: string | null; photos: string[]; author: string; created_at: string }[];
@@ -116,6 +117,17 @@ export default function GuardianPortal({ api, act, mode, token }: { api: string;
                     ))}
                   </ul>
                 )}
+                {(c.exams?.length ?? 0) > 0 && <>
+                  <h3 className="mb-2 mt-4 text-sm font-semibold">Exam results</h3>
+                  <ul className="space-y-1.5 text-sm">
+                    {c.exams!.map(x => (
+                      <li key={x.exam_id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 px-2 py-1.5">
+                        <span className="min-w-0"><b className="block truncate">{x.title}</b><span className="text-xs text-slate-500">{x.subject ? `${x.subject} · ` : ""}{x.at ? fmtDate(x.at) : ""}</span></span>
+                        <span className="shrink-0 text-right tabular-nums"><b>{x.score} / {x.max}</b><br /><span className="text-xs text-slate-500">{x.percent}%</span></span>
+                      </li>
+                    ))}
+                  </ul>
+                </>}
                 {c.loans.length > 0 && <>
                   <h3 className="mb-2 mt-4 text-sm font-semibold">Library books</h3>
                   <ul className="text-sm">{c.loans.map((l, i) => <li key={i} className={new Date(l.due_at) < new Date() ? "text-rose-600" : ""}>{l.title}: due {fmtDate(l.due_at)}</li>)}</ul>
