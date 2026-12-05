@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireCtx, jsonError, ROLES, hasAny, readJson } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/service";
 import { storyPhotoAllowed } from "@/lib/accounts";
+import { signPaths } from "@/lib/signed-urls";
 
 const MAX_MB = 6;
 
@@ -29,14 +30,13 @@ export async function GET(req: NextRequest) {
   if (error) return jsonError(error.message);
   const svc = createServiceClient();
   const ids = (posts ?? []).map((p: { id: string }) => p.id);
-  const { data: likes } = ids.length ? await svc.from("class_story_likes").select("post_id,user_id").in("post_id", ids) : { data: [] };
+  const [{ data: likes }, signed] = await Promise.all([
+    ids.length ? svc.from("class_story_likes").select("post_id,user_id").in("post_id", ids) : { data: [] },
+    signPaths(svc, "class-story", (posts ?? []).flatMap((p: { photos: string[] | null }) => p.photos ?? []), 3600)
+  ]);
   const out = [];
   for (const p of posts ?? []) {
-    const photos = [];
-    for (const path of p.photos ?? []) {
-      const { data } = await svc.storage.from("class-story").createSignedUrl(path, 3600);
-      if (data?.signedUrl) photos.push(data.signedUrl);
-    }
+    const photos = (p.photos ?? []).map((path: string) => signed.get(path)).filter(Boolean);
     const mine = (likes ?? []).filter((l: { post_id: string }) => l.post_id === p.id);
     out.push({ id: p.id, body: p.body, author: p.users?.full_name ?? "Teacher", created_at: p.created_at, photos, likes: mine.length, liked: mine.some((l: { user_id: string }) => l.user_id === ctx.userId), can_delete: p.author_id === ctx.userId || hasAny(ctx, ROLES.admin) });
   }

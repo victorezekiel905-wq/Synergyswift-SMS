@@ -109,7 +109,9 @@ export async function familyExtras(svc: any, tenantId: string, guardianId: strin
   if (!studentIds.length) return { invoices: [], events: [], slots: [], homework: [], behaviour: [], attendance: [], exeats: [], absences: [], currency: "NGN", bookings: [], transport: [], hostel: [], support: await familySupport(svc, tenantId, guardianId) };
   const now = new Date().toISOString();
   const since30 = new Date(Date.now() - 30 * 86400_000).toISOString();
-  const [settings, invoices, events, responses, homework, behaviour, attendance, exeats, bookings, transport, hostel, teachers] = await Promise.all([
+  // Two rounds of reads, each side by side (one after another they took a round trip each).
+  const [[settings, invoices, events, responses, homework, behaviour, attendance, exeats, bookings, transport, hostel, teachers],
+    [{ data: notices }, { data: memberships }, notes, menus, clubs, results, { data: absences }, support, records]] = await Promise.all([Promise.all([
     svc.from("tenant_settings").select("currency").eq("tenant_id", tenantId).maybeSingle(),
     svc.from("fee_invoices").select("id,student_id,invoice_no,title,status,total,amount_paid,due_date,pay_token").eq("tenant_id", tenantId).in("student_id", studentIds).neq("status", "void").order("created_at", { ascending: false }).limit(50),
     svc.from("school_events").select("id,title,description,kind,starts_at,ends_at,location,class_group_ids,requires_consent,fee,respond_by,departs_at,returns_at,meeting_point").eq("tenant_id", tenantId).gte("starts_at", new Date(Date.now() - 86400_000).toISOString()).order("starts_at").limit(40),
@@ -122,31 +124,35 @@ export async function familyExtras(svc: any, tenantId: string, guardianId: strin
     svc.from("transport_assignments").select("student_id,stop_name,transport_routes(name,vehicle,driver_name,driver_phone)").eq("tenant_id", tenantId).in("student_id", studentIds),
     svc.from("hostel_allocations").select("student_id,bed_label,hostel_rooms(name,hostels(name))").eq("tenant_id", tenantId).in("student_id", studentIds).is("ended_at", null),
     classGroupIds.length ? svc.from("subject_offerings").select("teacher_id,class_group_id").eq("tenant_id", tenantId).in("class_group_id", classGroupIds).not("teacher_id", "is", null) : { data: [] }
-  ]);
-  const teacherIds = [...new Set((teachers.data ?? []).map((t: any) => t.teacher_id))];
-  const { data: slots } = teacherIds.length ? await svc.from("consultation_slots").select("id,starts_at,ends_at,location,staff_user_id,conference_id,users!consultation_slots_staff_user_id_fkey(full_name),pt_conferences(title,status,booking_closes_at)")
-    .eq("tenant_id", tenantId).in("staff_user_id", teacherIds).is("guardian_id", null).gte("starts_at", now).order("starts_at").limit(1500) : { data: [] };
-  // Notices for this family (the last 60 days).
-  const { data: notices } = await svc.from("notice_recipients").select("id,read_at,acknowledged_at,notices!inner(id,kind,title,body,requires_ack,sent_at,expires_at,status)")
-    .eq("tenant_id", tenantId).eq("guardian_id", guardianId).eq("notices.status", "sent").gte("created_at", new Date(Date.now() - 60 * 86400_000).toISOString()).order("created_at", { ascending: false }).limit(50);
-  const { data: memberships } = await svc.from("learning_group_members").select("group_id").in("student_id", studentIds);
-  const myGroups = new Set((memberships ?? []).map((m: any) => m.group_id));
-  const { data: subs } = (homework.data ?? []).length ? await svc.from("homework_submissions").select("homework_id,student_id,submitted_at,score,late").in("student_id", studentIds).in("homework_id", (homework.data ?? []).map((h: any) => h.id)) : { data: [] };
-  // Boarders: notes the house shared with the family, and this week's menus.
-  const boarding = (hostel.data ?? []).length ? await Promise.all([
+  ]), Promise.all([
+    // Notices for this family (the last 60 days).
+    svc.from("notice_recipients").select("id,read_at,acknowledged_at,notices!inner(id,kind,title,body,requires_ack,sent_at,expires_at,status)")
+      .eq("tenant_id", tenantId).eq("guardian_id", guardianId).eq("notices.status", "sent").gte("created_at", new Date(Date.now() - 60 * 86400_000).toISOString()).order("created_at", { ascending: false }).limit(50),
+    svc.from("learning_group_members").select("group_id").in("student_id", studentIds),
+    // Boarders: notes the house shared with the family, and this week's menus (kept only for boarders, below).
     svc.from("boarding_notes").select("id,student_id,kind,note,created_at").eq("tenant_id", tenantId).in("student_id", studentIds).eq("visible_to_parent", true).order("created_at", { ascending: false }).limit(30),
-    svc.from("meal_menus").select("on_date,meal,items,alternatives,hostel_id").eq("tenant_id", tenantId).gte("on_date", now.slice(0, 10)).lte("on_date", new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10)).order("on_date")
-  ]) : [{ data: [] }, { data: [] }];
-  // Clubs and teams, competition results this past year, and where each child is on a trip.
-  const eventIds = (events.data ?? []).map((e: any) => e.id);
-  const [clubs, results, roster] = await Promise.all([
+    svc.from("meal_menus").select("on_date,meal,items,alternatives,hostel_id").eq("tenant_id", tenantId).gte("on_date", now.slice(0, 10)).lte("on_date", new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10)).order("on_date"),
+    // Clubs and teams, and competition results this past year.
     svc.from("cc_members").select("student_id,status,role,cc_groups(name,meets,location)").eq("tenant_id", tenantId).in("student_id", studentIds).in("status", ["active", "requested"]),
     svc.from("competition_entries").select("id,student_id,event,position,award,score,competitions!inner(title,held_on,level)").eq("tenant_id", tenantId).in("student_id", studentIds)
       .gte("competitions.held_on", new Date(Date.now() - 365 * 86400_000).toISOString().slice(0, 10)).limit(60),
+    svc.from("student_absence_requests").select("id,student_id,kind,starts_on,ends_on,reason,status,decision_note,created_at")
+      .eq("tenant_id", tenantId).in("student_id", studentIds).gte("ends_on", new Date(Date.now() - 60 * 86400_000).toISOString().slice(0, 10)).order("starts_on", { ascending: false }).limit(40),
+    familySupport(svc, tenantId, guardianId),
+    familyRecords(svc, tenantId, studentIds).catch(() => null)
+  ])]);
+  const myGroups = new Set((memberships ?? []).map((m: any) => m.group_id));
+  const boarder = (hostel.data ?? []).length > 0;
+  // What needs the first round: open meeting slots of the children's teachers, homework handed in, where each child is on a trip.
+  const teacherIds = [...new Set((teachers.data ?? []).map((t: any) => t.teacher_id))];
+  const homeworkIds = (homework.data ?? []).map((h: any) => h.id);
+  const eventIds = (events.data ?? []).map((e: any) => e.id);
+  const [{ data: slots }, { data: subs }, roster] = await Promise.all([
+    teacherIds.length ? svc.from("consultation_slots").select("id,starts_at,ends_at,location,staff_user_id,conference_id,users!consultation_slots_staff_user_id_fkey(full_name),pt_conferences(title,status,booking_closes_at)")
+      .eq("tenant_id", tenantId).in("staff_user_id", teacherIds).is("guardian_id", null).gte("starts_at", now).order("starts_at").limit(1500) : { data: [] },
+    homeworkIds.length ? svc.from("homework_submissions").select("homework_id,student_id,submitted_at,score,late").in("student_id", studentIds).in("homework_id", homeworkIds) : { data: [] },
     eventIds.length ? svc.from("trip_roster").select("event_id,student_id,status,departed_at,returned_at").in("event_id", eventIds).in("student_id", studentIds) : { data: [] }
   ]);
-  const { data: absences } = await svc.from("student_absence_requests").select("id,student_id,kind,starts_on,ends_on,reason,status,decision_note,created_at")
-    .eq("tenant_id", tenantId).in("student_id", studentIds).gte("ends_on", new Date(Date.now() - 60 * 86400_000).toISOString().slice(0, 10)).order("starts_on", { ascending: false }).limit(40);
   return {
     currency: settings.data?.currency ?? "NGN",
     absences: absences ?? [],
@@ -165,10 +171,10 @@ export async function familyExtras(svc: any, tenantId: string, guardianId: strin
     notices: (notices ?? []).map((r: any) => ({ receipt_id: r.id, read_at: r.read_at, acknowledged_at: r.acknowledged_at, ...r.notices })),
     transport: transport.data ?? [],
     hostel: hostel.data ?? [],
-    boarding_notes: boarding[0].data ?? [],
-    menus: boarding[1].data ?? [],
-    support: await familySupport(svc, tenantId, guardianId),
-    records: await familyRecords(svc, tenantId, studentIds).catch(() => null)
+    boarding_notes: boarder ? notes.data ?? [] : [],
+    menus: boarder ? menus.data ?? [] : [],
+    support,
+    records
   };
 }
 

@@ -6,6 +6,7 @@ import NoticeBoard from "@/components/comms/NoticeBoard";
 import MyTeaching from "@/components/portal/MyTeaching";
 import MyAccess from "@/components/portal/MyAccess";
 import { sessionUser } from "@/lib/auth";
+import { roleHome } from "@/lib/role-home";
 
 export default async function Dashboard() {
   const sb = await createClient();
@@ -32,13 +33,9 @@ export default async function Dashboard() {
     const as = (user.user_metadata as { signup_as?: string } | null)?.signup_as;
     redirect(as === "parent" ? "/parent" : as === "class_student" ? "/student/waiting" : "/student/join");
   }
-  if (me.role === "parent") redirect("/parent");
-  if (me.role === "cashier") redirect("/school/shop");
-  // School operations roles land on the school overview; teachers keep the teaching dashboard.
-  if (!["student", "teacher", "it_admin"].includes(me.role)) redirect("/school");
-
-  // Students have their own day page (timetable, homework, live lessons).
-  if (me.role === "student") redirect("/student");
+  // Parents, students, the shop and school operations roles have their own home; teachers keep this dashboard.
+  const home = roleHome(me.role);
+  if (home !== "/dashboard") redirect(home);
 
   // Teacher dashboard. Live lessons and games live in the live module (/live/teacher).
   const [{ data: devices }, { data: envEvents }] = await Promise.all([

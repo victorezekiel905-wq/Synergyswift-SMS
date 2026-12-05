@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { roleHome } from "@/lib/role-home";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/service";
 import { DEFAULT_SCHEME } from "@/lib/grading";
@@ -29,7 +30,8 @@ async function POST_write(req: NextRequest) {
     // A one-time password (or an invitation) must be replaced before anything else opens.
     const { data: u } = await createServiceClient().from("users").select("must_change_password").eq("id", user.id).maybeSingle();
     if (u?.must_change_password) return NextResponse.json({ ok: true, role: existing.role, already: true, next: "/account/security?required=password" });
-    return NextResponse.json({ ok: true, role: existing.role, already: true, next: "/dashboard" });
+    // `home`: the page /dashboard would send them to, so sign-in can go there directly.
+    return NextResponse.json({ ok: true, role: existing.role, already: true, next: "/dashboard", home: roleHome(existing.role) });
   }
 
   const { data: state } = await sb.rpc("my_account_state");

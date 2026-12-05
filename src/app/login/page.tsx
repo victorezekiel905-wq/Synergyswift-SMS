@@ -95,7 +95,9 @@ export default function LoginPage() {
     try { localStorage.setItem("ss-login-as", who); } catch { /* storage off */ }
     const after = new URLSearchParams(window.location.search).get("next");
     // A full page load, so every part of the app starts fresh as the person who just signed in.
-    window.location.assign(j.next && j.next !== "/dashboard" ? j.next : after && after.startsWith("/") && !after.startsWith("//") ? after : "/dashboard");
+    // Otherwise straight to the person's home page (not via /dashboard, which only sends them on).
+    const home = typeof j.home === "string" && j.home.startsWith("/") && !j.home.startsWith("//") ? j.home : "/dashboard";
+    window.location.assign(j.next && j.next !== "/dashboard" ? j.next : after && after.startsWith("/") && !after.startsWith("//") ? after : home);
   }
 
   async function onSubmit(e: React.FormEvent) {

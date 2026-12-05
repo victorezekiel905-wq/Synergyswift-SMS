@@ -7,6 +7,7 @@ import { familyExtras } from "./family";
 import { familyGlance } from "./portal-server";
 import { beginRequest } from "./request-actor";
 import { reportKindOf, termName } from "./report-kind";
+import { signPaths } from "./signed-urls";
 
 export async function guardianByToken(svc: any, token: string) {
   const store = beginRequest();
@@ -19,47 +20,43 @@ export async function guardianByToken(svc: any, token: string) {
 }
 
 export async function guardianOverview(svc: any, tenantId: string, guardianId: string, timezone: string) {
-  const [{ data: g }, { data: school }] = await Promise.all([
+  // Two rounds of reads, each side by side: who the family is, then everything about the children.
+  const [{ data: g }, { data: school }, { data: links }] = await Promise.all([
     svc.from("guardians").select("id,full_name,email,phone,whatsapp_phone,notify_email,notify_whatsapp,language")
       .eq("tenant_id", tenantId).eq("id", guardianId).maybeSingle(),
-    svc.from("tenant_settings").select("school_name,logo_url,brand_color,phone,email,address").eq("tenant_id", tenantId).maybeSingle()
+    svc.from("tenant_settings").select("school_name,logo_url,brand_color,phone,email,address").eq("tenant_id", tenantId).maybeSingle(),
+    svc.from("student_guardians")
+      .select("relation,can_pickup,students(id,first_name,last_name,other_names,admission_no,photo_url,status,class_group_id,class_groups(name))")
+      .eq("tenant_id", tenantId).eq("guardian_id", guardianId)
   ]);
   if (!g) return null;
-  const { data: links } = await svc.from("student_guardians")
-    .select("relation,can_pickup,students(id,first_name,last_name,other_names,admission_no,photo_url,status,class_group_id,class_groups(name))")
-    .eq("tenant_id", tenantId).eq("guardian_id", guardianId);
   const students = (links ?? []).filter((l: any) => l.students && l.students.status === "active");
   const ids = students.map((l: any) => l.students.id);
   const today = startOfTodayIso(timezone);
-
-  const [gate, reports, codes, loans] = ids.length ? await Promise.all([
-    svc.from("gate_events").select("student_id,direction,method,late,at,note").eq("tenant_id", tenantId).in("student_id", ids)
-      .order("at", { ascending: false }).limit(60),
-    svc.from("report_cards").select("id,student_id,kind,average,position,class_size,published_at,access_token,data")
-      .eq("tenant_id", tenantId).in("student_id", ids).eq("status", "published").order("published_at", { ascending: false }),
-    svc.from("pickup_codes").select("id,student_id,delegate_name,expires_at,created_at").eq("tenant_id", tenantId)
-      .eq("guardian_id", guardianId).eq("status", "active").gt("expires_at", new Date().toISOString()),
-    svc.from("library_loans").select("student_id,due_at,library_books(title)").eq("tenant_id", tenantId).in("student_id", ids).is("returned_at", null)
-  ]) : [{ data: [] }, { data: [] }, { data: [] }, { data: [] }];
+  const none = Promise.resolve({ data: [] });
 
   // Classroom points this week and the latest class story posts (photos as short-lived links).
   const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString();
   const classIds = [...new Set(students.map((l: any) => l.students.class_group_id).filter(Boolean))] as string[];
-  const [{ data: pts }, { data: posts }] = ids.length ? await Promise.all([
-    svc.from("point_events").select("student_id,skill_name,points,note,created_at").eq("tenant_id", tenantId).in("student_id", ids).gte("created_at", weekAgo).order("created_at", { ascending: false }).limit(300),
-    classIds.length ? svc.from("class_story_posts").select("id,class_group_id,body,photos,created_at,users:author_id(full_name)").eq("tenant_id", tenantId).in("class_group_id", classIds).order("created_at", { ascending: false }).limit(12) : Promise.resolve({ data: [] })
-  ]) : [{ data: [] }, { data: [] }];
-  const story: { id: string; class_group_id: string; body: string | null; photos: string[]; author: string; created_at: string }[] = [];
-  for (const p of posts ?? []) {
-    const photos: string[] = [];
-    for (const path of p.photos ?? []) { const { data } = await svc.storage.from("class-story").createSignedUrl(path, 3600); if (data?.signedUrl) photos.push(data.signedUrl); }
-    story.push({ id: p.id, class_group_id: p.class_group_id, body: p.body, photos, author: p.users?.full_name ?? "Teacher", created_at: p.created_at });
-  }
-
-  const [extras, glance] = await Promise.all([
-    familyExtras(svc, tenantId, guardianId, ids, [...new Set(students.map((l: any) => l.students.class_group_id).filter(Boolean))] as string[]),
+  const [gate, reports, codes, loans, { data: pts }, { data: posts }, extras, glance] = await Promise.all([
+    ids.length ? svc.from("gate_events").select("student_id,direction,method,late,at,note").eq("tenant_id", tenantId).in("student_id", ids)
+      .order("at", { ascending: false }).limit(60) : none,
+    ids.length ? svc.from("report_cards").select("id,student_id,kind,average,position,class_size,published_at,access_token,data")
+      .eq("tenant_id", tenantId).in("student_id", ids).eq("status", "published").order("published_at", { ascending: false }) : none,
+    ids.length ? svc.from("pickup_codes").select("id,student_id,delegate_name,expires_at,created_at").eq("tenant_id", tenantId)
+      .eq("guardian_id", guardianId).eq("status", "active").gt("expires_at", new Date().toISOString()) : none,
+    ids.length ? svc.from("library_loans").select("student_id,due_at,library_books(title)").eq("tenant_id", tenantId).in("student_id", ids).is("returned_at", null) : none,
+    ids.length ? svc.from("point_events").select("student_id,skill_name,points,note,created_at").eq("tenant_id", tenantId).in("student_id", ids).gte("created_at", weekAgo).order("created_at", { ascending: false }).limit(300) : none,
+    ids.length && classIds.length ? svc.from("class_story_posts").select("id,class_group_id,body,photos,created_at,users:author_id(full_name)").eq("tenant_id", tenantId).in("class_group_id", classIds).order("created_at", { ascending: false }).limit(12) : none,
+    familyExtras(svc, tenantId, guardianId, ids, classIds),
     familyGlance(svc, tenantId, timezone, students.map((l: any) => ({ id: l.students.id, class_group_id: l.students.class_group_id }))).catch(() => ({} as Record<string, any>))
   ]);
+  const signed = await signPaths(svc, "class-story", (posts ?? []).flatMap((p: any) => p.photos ?? []), 3600);
+  const story: { id: string; class_group_id: string; body: string | null; photos: string[]; author: string; created_at: string }[] = (posts ?? []).map((p: any) => ({
+    id: p.id, class_group_id: p.class_group_id, body: p.body,
+    photos: (p.photos ?? []).map((path: string) => signed.get(path)).filter(Boolean) as string[],
+    author: p.users?.full_name ?? "Teacher", created_at: p.created_at
+  }));
   return {
     guardian: g,
     school: school ?? null,
