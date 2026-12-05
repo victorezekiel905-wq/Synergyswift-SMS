@@ -107,6 +107,22 @@ export type OutputMessage =
 
 export const channelName = (key: string) => `ss-studio-${key}`;
 
+/**
+ * Where Next (d = 1) or Prev (d = -1) goes: the next slide of the open item, or past its last
+ * (first) slide into the next (previous) item of the order. With nothing open, Next starts the
+ * order. `at` is the open item's place in the order, -1 when it is not in the order (a passage or
+ * song opened from the side panel); `pos` is the slide on screen, -1 for none yet.
+ */
+export function stepTarget(o: { open: boolean; at: number; pos: number; count: number; items: number }, d: 1 | -1):
+  { move: "slide"; index: number } | { move: "item"; item: number } | null {
+  if (!o.open) return d > 0 && o.items > 0 ? { move: "item", item: 0 } : null;
+  const i = o.pos + d;
+  if (o.count > 0 && i >= 0 && i < o.count) return { move: "slide", index: i };
+  if (o.at < 0) return null;
+  const t = o.at + d;
+  return t >= 0 && t < o.items ? { move: "item", item: t } : null;
+}
+
 /** A short random id for a new item. */
 export const newItemId = () => Math.random().toString(36).slice(2, 10);
 

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { splitLyrics, songSlides, joinLyrics } from "../src/lib/studio/lyrics";
 import { suggest, buildQuoteIndex, quoteSuggestion, songSuggestion, toSrt } from "../src/lib/studio/listen";
-import { ItemSchema, ProgramSchema, EMPTY_PROGRAM, videoEmbed, ShowSchema } from "../src/lib/studio/show";
+import { ItemSchema, ProgramSchema, EMPTY_PROGRAM, videoEmbed, ShowSchema, stepTarget } from "../src/lib/studio/show";
 import { newCameraCode, isCameraCodeShape, hashCameraCode, newCameraToken, isTokenShape, hashCameraToken, cameraState, SignalSchema, CommandSchema } from "../src/lib/studio/live-server";
 import type { Translation } from "../src/lib/studio/bible";
 
@@ -63,6 +63,28 @@ describe("presentations", () => {
   it("embeds YouTube without tracking cookies", () => {
     expect(videoEmbed("https://youtu.be/dQw4w9WgXcQ")).toEqual({ kind: "youtube", src: "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1&rel=0&modestbranding=1" });
     expect(videoEmbed("https://cdn.example.com/a.mp4").kind).toBe("file");
+  });
+});
+
+describe("Next and Prev in the console", () => {
+  const o = (x: Partial<{ open: boolean; at: number; pos: number; count: number; items: number }>) => ({ open: true, at: 0, pos: 0, count: 3, items: 3, ...x });
+  it("moves through the open item's slides", () => {
+    expect(stepTarget(o({ pos: -1 }), 1)).toEqual({ move: "slide", index: 0 });
+    expect(stepTarget(o({ pos: 1 }), 1)).toEqual({ move: "slide", index: 2 });
+    expect(stepTarget(o({ pos: 1 }), -1)).toEqual({ move: "slide", index: 0 });
+  });
+  it("goes on into the next or previous item at either end", () => {
+    expect(stepTarget(o({ pos: 2 }), 1)).toEqual({ move: "item", item: 1 });
+    expect(stepTarget(o({ at: 1, pos: 0 }), -1)).toEqual({ move: "item", item: 0 });
+    expect(stepTarget(o({ count: 0, pos: -1 }), 1)).toEqual({ move: "item", item: 1 });
+  });
+  it("starts the order when nothing is open, and stops at the ends", () => {
+    expect(stepTarget(o({ open: false }), 1)).toEqual({ move: "item", item: 0 });
+    expect(stepTarget(o({ open: false }), -1)).toBeNull();
+    expect(stepTarget(o({ open: false, items: 0 }), 1)).toBeNull();
+    expect(stepTarget(o({ at: 2, pos: 2 }), 1)).toBeNull();
+    expect(stepTarget(o({ at: 0, pos: 0 }), -1)).toBeNull();
+    expect(stepTarget(o({ at: -1, pos: 2 }), 1)).toBeNull();
   });
 });
 

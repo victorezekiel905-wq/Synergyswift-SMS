@@ -15,7 +15,7 @@ import { useListen, speechSupported } from "@/components/studio/useListen";
 import { BOOKS, TRANSLATIONS, loadTranslation, parseRef, passage, passageSlides, search, formatRef, type Translation, type TranslationCode, type Ref } from "@/lib/studio/bible";
 import { songSlides, type Section } from "@/lib/studio/lyrics";
 import { suggest, buildQuoteIndex, toSrt, toText, type QuoteIndex, type Suggestion } from "@/lib/studio/listen";
-import { EMPTY_PROGRAM, DEFAULT_THEME, SHOW_KINDS, channelName, newItemId, type Item, type Program, type Slide, type Theme, type OutputMessage } from "@/lib/studio/show";
+import { EMPTY_PROGRAM, DEFAULT_THEME, SHOW_KINDS, channelName, newItemId, stepTarget, type Item, type Program, type Slide, type Theme, type OutputMessage } from "@/lib/studio/show";
 
 type Song = { id: string; title: string; author: string | null; copyright: string | null; licence_no: string | null; lyrics: string; sections: Section[] };
 type Show = { id: string | null; title: string; kind: string; service_date: string | null; items: Item[]; theme: Theme };
@@ -132,12 +132,24 @@ function Console() {
     put(p => ({ ...p, slide: s, black: false, clear: false }));
     if (i !== undefined) setPos(i);
   }, [put]);
-  const step = useCallback((d: number) => {
-    if (!current?.slides.length) return;
-    const i = Math.max(0, Math.min(current.slides.length - 1, pos + d));
-    take(current.slides[i]!, i);
-    setPreview(current.slides[i + 1] ?? null);
-  }, [current, pos, take]);
+  // Next and Prev run through the slides, then on into the next (or previous) item of the order.
+  const step = useCallback((d: 1 | -1) => {
+    const at = current ? show.items.findIndex(x => x.id === current.key) : -1;
+    const t = stepTarget({ open: Boolean(current), at, pos, count: current?.slides.length ?? 0, items: show.items.length }, d);
+    if (!t) return;
+    if (t.move === "slide") {
+      take(current!.slides[t.index]!, t.index);
+      setPreview(current!.slides[t.index + 1] ?? null);
+      return;
+    }
+    const it = show.items[t.item]!;
+    if (it.type === "bible" && it.translation !== tcode) setTcode(it.translation);
+    const slides = slidesOf(it);
+    setCurrent({ key: it.id, label: it.title || TYPE_LABEL[it.type], slides });
+    const j = d > 0 ? 0 : slides.length - 1;
+    if (slides[j]) { take(slides[j], j); setPreview(slides[j + 1] ?? null); }
+    else { setPos(-1); setPreview(null); } // Still loading (a Bible): press Next again once it shows.
+  }, [current, pos, take, show.items, slidesOf, tcode]);
 
   // Keyboard
   useEffect(() => {
