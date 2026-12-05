@@ -1,12 +1,14 @@
 "use client";
 import { useState } from "react";
-import { useApi, send, Alert } from "@/components/ui";
+import { useApi, send, Alert, rolesOf, type Me } from "@/components/ui";
 
 type Data = { on: boolean; ready: boolean; runs: { week_key: string; finished_at: string | null; families: number; messages: number }[] };
 
-/** Admins: the Friday report to parents (14q). Shows nothing to other staff. */
+/** Admins: the Friday report to parents (14q). Shows nothing to other staff (and asks nothing for them). */
 export default function WeeklyReportCard() {
-  const { data, reload } = useApi<Data>("/api/school/weekly-report");
+  const { data: me } = useApi<Me>("/api/me");
+  const admin = ["school_admin", "principal", "platform_admin"].some(r => rolesOf(me).has(r));
+  const { data, reload } = useApi<Data>(admin ? "/api/school/weekly-report" : null);
   const [preview, setPreview] = useState<{ subject: string; text: string } | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   if (!data) return null;
