@@ -5,7 +5,7 @@ const R = (...r: string[]) => new Set(r);
 
 describe("menu", () => {
   it("has nine plain areas and no page twice", () => {
-    expect(NAV.map(g => g.title)).toEqual(["Home", "Teaching", "Results", "Exams", "Students & welfare", "Safety & gate", "Messages & families", "Money", "School office"]);
+    expect(NAV.map(g => g.title)).toEqual(["Home", "Teaching", "Results", "Exams", "Students & welfare", "Safety & gate", "Messages & families", "Presentation", "Money", "School office"]);
     const hrefs = visibleNav(R("school_admin", "teacher", "bursar", "student"), {}).flatMap(g => g.links.map(l => l.href));
     expect(new Set(hrefs).size).toBe(hrefs.length);
   });

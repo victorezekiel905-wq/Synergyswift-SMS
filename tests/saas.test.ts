@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   resolveModules, planModules, diffEffective, quote, bandFor, billingAction, nextPeriod, effectiveRoles, permitted, moduleBlockedForUser,
-  platformAtLeast, DEFAULT_PLANS, MODULE_CATALOGUE, MODULE_KEYS, modulesInGroups, type CustomRole
+  platformAtLeast, DEFAULT_PLANS, MODULE_CATALOGUE, MODULE_KEYS, MODULE_GROUPS, DEFAULT_GROUP_PRICES, modulesInGroups, type CustomRole
 } from "@/lib/saas";
 
 const plan = (code: string) => DEFAULT_PLANS.find(p => p.code === code)!;
@@ -9,7 +9,16 @@ const plan = (code: string) => DEFAULT_PLANS.find(p => p.code === code)!;
 describe("module entitlement", () => {
   it("every module belongs to a group and keys are unique", () => {
     expect(new Set(MODULE_KEYS).size).toBe(MODULE_KEYS.length);
-    expect(modulesInGroups(["core", "learning", "exams", "money", "safety", "engagement"])).toHaveLength(MODULE_CATALOGUE.length);
+    expect(modulesInGroups(MODULE_GROUPS.map(g => g.key))).toHaveLength(MODULE_CATALOGUE.length);
+    expect(MODULE_GROUPS.every(g => DEFAULT_GROUP_PRICES[g.key]?.length === 5)).toBe(true);
+  });
+  it("sells the presentation studio on its own: in no plan, added to any", () => {
+    expect(modulesInGroups(["presentation"])).toEqual(["studio"]);
+    for (const p of DEFAULT_PLANS) expect(planModules(p.groups)).not.toContain("studio");
+    expect(planModules(plan("essentials").groups, ["presentation"])).toContain("studio");
+    const q = quote({ plan: plan("growth"), band: 1, addOns: ["presentation"] });
+    expect(q.lines.map(l => l.label)).toContain("Add-on: Presentation studio");
+    expect(q.annual).toBe(plan("growth").prices![1] + DEFAULT_GROUP_PRICES.presentation[1]);
   });
   it("inherits from the plan", () => {
     const { effective } = resolveModules(planModules(plan("essentials").groups), []);

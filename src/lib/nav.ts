@@ -1,5 +1,5 @@
 /**
- * The app's menu: nine areas in plain words, each link shown only to the
+ * The app's menu: ten areas in plain words, each link shown only to the
  * roles that use it and only when the school has its module. Pure, unit
  * tested (the shell renders it).
  */
@@ -110,13 +110,18 @@ export const NAV: NavGroup[] = [
     { href: "/school/notices", label: "Announcements", roles: ["school_admin", "principal", "platform_admin", "it_admin"], module: "messaging" },
     { href: "/school/messages", label: "Email, SMS & WhatsApp", roles: [...ADMIN, "it_admin"], module: "messaging" },
     { href: "/school/events", label: "Events & trips", roles: STAFF, module: "events" },
-    { href: "/school/studio", label: "Presentation studio", roles: NOT_TILL, module: "studio", hint: "Slides, Bible, songs and phone cameras on the projector" },
     { href: "/school/meetings", label: "Parent meetings", roles: TEACH, module: "meetings" },
     { href: "/school/conferences", label: "Parent–teacher evenings", roles: NOT_TILL, module: "meetings" },
     { href: "/school/admissions", label: "Admissions", roles: ["admissions_officer", ...ADMIN], module: "admissions" },
     { href: "/school/community", label: "Families & community", roles: [...ADMIN, "bursar"], module: "community" },
     { href: "/school/support", label: "Complaints & requests", roles: NOT_TILL, module: "community" },
     { href: "/school/messaging-safety", label: "Messaging safety", roles: ["school_admin", "principal", "platform_admin", "counsellor"] }
+  ] },
+  // A module of its own, bought separately: assemblies, worship and events on the projector.
+  { id: "presentation", title: "Presentation", links: [
+    { href: "/school/studio", label: "Presentations, songs & sessions", roles: NOT_TILL, module: "studio", hint: "Slides, Bible, songs and phone cameras on the projector" },
+    { href: "/school/studio/console", label: "Operator console", roles: NOT_TILL, module: "studio", hint: "Run a presentation and send it to the projector" },
+    { href: "/studio/join", label: "Join as a phone camera", roles: NOT_TILL, module: "studio", hint: "On a phone: enter the session code to send its camera to the console" }
   ] },
   { id: "money", title: "Money", links: [
     { href: "/school/fees", label: "Fees & payments", roles: FINANCE, module: "fees" },

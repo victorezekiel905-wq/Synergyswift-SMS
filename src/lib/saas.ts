@@ -8,7 +8,7 @@
  * (requireCtx). Permissions inside a module are separate (roles).
  */
 
-export type ModuleGroup = "core" | "learning" | "exams" | "money" | "safety" | "engagement";
+export type ModuleGroup = "core" | "learning" | "exams" | "money" | "safety" | "engagement" | "presentation";
 
 export const MODULE_GROUPS: { key: ModuleGroup; label: string; hint: string }[] = [
   { key: "core", label: "Core", hint: "Students, classes, results, attendance, timetable and the parent portal" },
@@ -16,7 +16,9 @@ export const MODULE_GROUPS: { key: ModuleGroup; label: string; hint: string }[] 
   { key: "exams", label: "Exams", hint: "Secure CBT exams, question bank, subject tools, entrance exams" },
   { key: "money", label: "Money", hint: "Fees and online payment, wallet, accounts, HR and payroll" },
   { key: "safety", label: "Safety", hint: "Gate, pickup codes, buses, visitors, boarding and health" },
-  { key: "engagement", label: "Engagement", hint: "Admissions CRM, broadcasts, elections, SEN, quality and AI" }
+  { key: "engagement", label: "Engagement", hint: "Admissions CRM, broadcasts, elections, SEN, quality and AI" },
+  // Sold on its own: not part of any plan, added to whichever plan the school has.
+  { key: "presentation", label: "Presentation studio", hint: "Slides, Bible, songs and phone cameras on the projector for assemblies, worship and events" }
 ];
 
 export const MODULE_CATALOGUE = [
@@ -58,7 +60,7 @@ export const MODULE_CATALOGUE = [
   { key: "elections", label: "Elections & voting", group: "engagement" },
   { key: "sen", label: "SEN engagement", group: "engagement" },
   { key: "ai", label: "AI assistant", group: "engagement" },
-  { key: "studio", label: "Presentation & live studio (assemblies, worship, events)", group: "engagement" }
+  { key: "studio", label: "Presentation & live studio (assemblies, worship, events)", group: "presentation" }
 ] as const satisfies readonly { key: string; label: string; group: ModuleGroup }[];
 
 export type ModuleKey = (typeof MODULE_CATALOGUE)[number]["key"];
@@ -76,7 +78,8 @@ export const DEFAULT_GROUP_PRICES: Record<ModuleGroup, number[]> = {
   exams: [250_000, 530_000, 950_000, 1_680_000, 2_800_000],
   money: [125_000, 265_000, 475_000, 840_000, 1_400_000],
   safety: [125_000, 265_000, 475_000, 840_000, 1_400_000],
-  engagement: [100_000, 210_000, 375_000, 660_000, 1_100_000]
+  engagement: [100_000, 210_000, 375_000, 660_000, 1_100_000],
+  presentation: [60_000, 80_000, 100_000, 120_000, 150_000]
 };
 
 export type PlanDef = { code: string; name: string; groups: ModuleGroup[]; prices: number[] | null; blurb: string };

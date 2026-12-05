@@ -26,7 +26,8 @@ export async function platformSetting<T>(svc: Svc, key: string, fallback: T): Pr
 }
 
 export async function groupPrices(svc: Svc): Promise<Record<string, number[]>> {
-  return platformSetting(svc, "group_prices", DEFAULT_GROUP_PRICES as Record<string, number[]>);
+  // Saved prices over the defaults, so a group added later (Presentation studio) still has a price.
+  return { ...(DEFAULT_GROUP_PRICES as Record<string, number[]>), ...(await platformSetting(svc, "group_prices", {} as Record<string, number[]>)) };
 }
 
 /** The school's subscription and plan (either may be missing for older schools). */
