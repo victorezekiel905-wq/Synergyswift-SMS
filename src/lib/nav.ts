@@ -110,6 +110,7 @@ export const NAV: NavGroup[] = [
     { href: "/school/notices", label: "Announcements", roles: ["school_admin", "principal", "platform_admin", "it_admin"], module: "messaging" },
     { href: "/school/messages", label: "Email, SMS & WhatsApp", roles: [...ADMIN, "it_admin"], module: "messaging" },
     { href: "/school/events", label: "Events & trips", roles: STAFF, module: "events" },
+    { href: "/school/studio", label: "Presentation studio", roles: NOT_TILL, module: "studio", hint: "Slides, Bible, songs and phone cameras on the projector" },
     { href: "/school/meetings", label: "Parent meetings", roles: TEACH, module: "meetings" },
     { href: "/school/conferences", label: "Parent–teacher evenings", roles: NOT_TILL, module: "meetings" },
     { href: "/school/admissions", label: "Admissions", roles: ["admissions_officer", ...ADMIN], module: "admissions" },

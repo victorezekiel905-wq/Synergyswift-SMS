@@ -1,0 +1,605 @@
+"use client";
+/**
+ * The operator's console: the order of service on the left, the slides of the chosen item in the middle
+ * with the preview and live monitors, and on the right the Bible, songs, phone cameras, the listening
+ * assistant and captions. What is live goes to the output window (projector or TV). Keys: → / Space next
+ * slide, ← previous, Enter take preview live, B black, C clear, L logo.
+ */
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import QRCode from "qrcode";
+import { useApi } from "@/components/ui";
+import { Stage, CamVideo } from "@/components/studio/Stage";
+import { useCameras, bridge, type Camera } from "@/components/studio/useCameras";
+import { useListen, speechSupported } from "@/components/studio/useListen";
+import { BOOKS, TRANSLATIONS, loadTranslation, parseRef, passage, passageSlides, search, formatRef, type Translation, type TranslationCode, type Ref } from "@/lib/studio/bible";
+import { songSlides, type Section } from "@/lib/studio/lyrics";
+import { suggest, buildQuoteIndex, toSrt, toText, type QuoteIndex, type Suggestion } from "@/lib/studio/listen";
+import { EMPTY_PROGRAM, DEFAULT_THEME, SHOW_KINDS, channelName, newItemId, type Item, type Program, type Slide, type Theme, type OutputMessage } from "@/lib/studio/show";
+
+type Song = { id: string; title: string; author: string | null; copyright: string | null; licence_no: string | null; lyrics: string; sections: Section[] };
+type Show = { id: string | null; title: string; kind: string; service_date: string | null; items: Item[]; theme: Theme };
+type Current = { key: string; label: string; slides: Slide[] };
+
+const btn = "rounded-md px-2.5 py-1.5 text-xs font-semibold transition disabled:opacity-40";
+const dark = `${btn} bg-white/10 text-white hover:bg-white/20`;
+const field = "w-full rounded-md border border-white/10 bg-slate-900 px-2.5 py-1.5 text-sm text-white placeholder:text-slate-500 focus:border-brand-400 focus:outline-none";
+const TYPE_LABEL: Record<Item["type"], string> = { text: "Slide", announcement: "Announcement", bible: "Bible", song: "Song", image: "Picture", video: "Video", camera: "Cameras" };
+
+export default function ConsolePage() {
+  return <Suspense fallback={<div className="grid min-h-screen place-items-center bg-slate-950 text-slate-300">Opening the studio…</div>}><Console /></Suspense>;
+}
+
+function Console() {
+  const params = useSearchParams();
+  const router = useRouter();
+  const showId = params.get("show");
+  const liveId = params.get("live");
+  const me = useApi<any>("/api/me");
+  const school = useMemo(() => ({ name: me.data?.tenant?.name ?? "", logo: me.data?.prefs?.logo_url ?? null }), [me.data]);
+  const songsApi = useApi<{ songs: Song[] }>("/api/studio/songs");
+  const songs = useMemo(() => songsApi.data?.songs ?? [], [songsApi.data]);
+  const showApi = useApi<{ show: Show }>(showId ? `/api/studio/shows?id=${showId}` : null);
+
+  const [show, setShow] = useState<Show>({ id: null, title: "Untitled presentation", kind: "service", service_date: null, items: [], theme: {} });
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  useEffect(() => { if (showApi.data?.show) { setShow({ ...showApi.data.show, id: showApi.data.show.id }); setDirty(false); } }, [showApi.data]);
+  const edit = (f: (s: Show) => Show) => { setShow(f); setDirty(true); };
+
+  // Bible
+  const [tcode, setTcode] = useState<TranslationCode>("kjv");
+  const [bible, setBible] = useState<Translation | null>(null);
+  const [bibleErr, setBibleErr] = useState<string | null>(null);
+  useEffect(() => { let on = true; setBibleErr(null); loadTranslation(tcode).then(t => { if (on) setBible(t); }, e => { if (on) setBibleErr((e as Error).message); }); return () => { on = false; }; }, [tcode]);
+
+  // What is on screen
+  const [program, setProgram] = useState<Program>(EMPTY_PROGRAM);
+  const [preview, setPreview] = useState<Slide | null>(null);
+  const [current, setCurrent] = useState<Current | null>(null);
+  const [pos, setPos] = useState(-1);
+  const theme = useMemo(() => ({ ...show.theme }), [show.theme]);
+  const out = useRef<Window | null>(null);
+  const chan = useRef<BroadcastChannel | null>(null);
+  const key = useMemo(() => liveId ?? showId ?? "local", [liveId, showId]);
+
+  const cams = useCameras(liveId);
+  const [code, setCode] = useState<string | null>(null);
+  const [qr, setQr] = useState<string | null>(null);
+
+  // Programs carry the show's look; every change goes to the output window at once.
+  const put = useCallback((f: (p: Program) => Program) => setProgram(p => { const n = f(p); return { ...n, theme, rev: p.rev + 1 }; }), [theme]);
+  useEffect(() => { setProgram(p => ({ ...p, theme, rev: p.rev + 1 })); }, [theme]);
+  useEffect(() => {
+    const b = bridge(); b.program = program; b.school = school;
+    const m: OutputMessage = { type: "program", program, school };
+    chan.current?.postMessage(m);
+    try { out.current?.postMessage(m, location.origin); } catch { /* window closed */ }
+  }, [program, school]);
+  useEffect(() => {
+    if (!("BroadcastChannel" in window)) return;
+    const ch = new BroadcastChannel(channelName(key));
+    ch.onmessage = e => { if ((e.data as OutputMessage)?.type === "hello") { const b = bridge(); ch.postMessage({ type: "program", program: b.program ?? EMPTY_PROGRAM, school: b.school } as OutputMessage); } };
+    chan.current = ch;
+    return () => ch.close();
+  }, [key]);
+  // A live session keeps what is showing on the server, so reopening the console carries on.
+  const saveT = useRef(0);
+  useEffect(() => {
+    if (!liveId || cams.live?.status !== "live") return;
+    window.clearTimeout(saveT.current);
+    saveT.current = window.setTimeout(() => { void cams.act({ action: "state", state: program }); }, 1200);
+  }, [program, liveId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current || !cams.live?.state || !Object.keys(cams.live.state).length) return;
+    restored.current = true;
+    const s = cams.live.state as Program;
+    setProgram(p => ({ ...EMPTY_PROGRAM, ...s, rev: Math.max(p.rev, s.rev ?? 0) + 1 }));
+  }, [cams.live]);
+
+  const slidesOf = useCallback((it: Item): Slide[] => {
+    if (it.type === "text" || it.type === "announcement") {
+      const parts = (it.body || "").split(/\n\s*---+\s*\n/).map(s => s.trim());
+      return parts.length > 1 || parts[0] ? parts.map((body, i) => ({ kind: "text" as const, title: i === 0 ? it.title : undefined, body })) : [{ kind: "text", title: it.title, body: "" }];
+    }
+    if (it.type === "bible") {
+      const r = parseRef(it.ref);
+      if (!r || !bible || bible.code !== it.translation) return [];
+      return passageSlides(bible, r).map(s => ({ kind: "bible" as const, title: s.title, body: s.body }));
+    }
+    if (it.type === "song") {
+      const s = songs.find(x => x.id === it.songId);
+      return s ? songSlides(s.sections).map(sl => ({ kind: "song" as const, title: s.title, label: sl.label, lines: sl.lines })) : [];
+    }
+    if (it.type === "image" || it.type === "video") return [{ kind: it.type, url: it.url, title: it.title }];
+    return cams.cameras.filter(c => c.status === "approved").map(c => ({ kind: "camera" as const, cameraId: c.id, title: c.name }));
+  }, [bible, songs, cams.cameras]);
+
+  const open = (it: Item) => {
+    if (it.type === "bible" && it.translation !== tcode) setTcode(it.translation);
+    setCurrent({ key: it.id, label: it.title || TYPE_LABEL[it.type], slides: slidesOf(it) });
+    setPos(-1);
+  };
+  // Slides follow changes (Bible loaded, a song edited, a phone joined).
+  useEffect(() => {
+    setCurrent(c => { if (!c) return c; const it = show.items.find(i => i.id === c.key); return it ? { ...c, slides: slidesOf(it) } : c; });
+  }, [slidesOf, show.items]);
+
+  const take = useCallback((s: Slide | null, i?: number) => {
+    if (!s) return;
+    put(p => ({ ...p, slide: s, black: false, clear: false }));
+    if (i !== undefined) setPos(i);
+  }, [put]);
+  const step = useCallback((d: number) => {
+    if (!current?.slides.length) return;
+    const i = Math.max(0, Math.min(current.slides.length - 1, pos + d));
+    take(current.slides[i]!, i);
+    setPreview(current.slides[i + 1] ?? null);
+  }, [current, pos, take]);
+
+  // Keyboard
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      if (["ArrowRight", "ArrowDown", "PageDown", " "].includes(e.key)) { e.preventDefault(); step(1); }
+      else if (["ArrowLeft", "ArrowUp", "PageUp"].includes(e.key)) { e.preventDefault(); step(-1); }
+      else if (e.key === "Enter") { e.preventDefault(); take(preview); }
+      else if (e.key === "b" || e.key === "B") put(p => ({ ...p, black: !p.black }));
+      else if (e.key === "c" || e.key === "C") put(p => ({ ...p, clear: !p.clear }));
+      else if (e.key === "l" || e.key === "L") put(p => ({ ...p, logo: !p.logo }));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [step, take, preview, put]);
+
+  async function openOutput() {
+    const url = `/studio/output?key=${encodeURIComponent(key)}`;
+    let features = "popup,width=1280,height=720";
+    // On a computer with a projector or second screen, put the window there (Chrome and Edge ask first).
+    try {
+      const sd = await (window as any).getScreenDetails?.();
+      const other = sd?.screens?.find((s: any) => !s.isPrimary) ?? null;
+      if (other) features = `popup,left=${other.availLeft},top=${other.availTop},width=${other.availWidth},height=${other.availHeight}`;
+    } catch { /* not allowed or not supported: a normal window, dragged to the projector */ }
+    out.current = window.open(url, `ss-studio-output-${key}`, features);
+    if (!out.current) setMsg("The browser blocked the output window. Allow pop-ups for this site, then try again.");
+  }
+
+  async function save() {
+    setSaving(true); setMsg(null);
+    const r = await fetch("/api/studio/shows", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "save", id: show.id, title: show.title, kind: show.kind, service_date: show.service_date, items: show.items, theme: show.theme }) });
+    const j = await r.json().catch(() => ({}));
+    setSaving(false);
+    if (!r.ok) { setMsg(j.error ?? "Could not save."); return; }
+    setDirty(false);
+    if (!show.id) { setShow(s => ({ ...s, id: j.id })); const q = new URLSearchParams(params.toString()); q.set("show", j.id); router.replace(`/school/studio/console?${q}`); }
+    setMsg("Saved.");
+  }
+
+  async function startLive(opts: { max: number; approval: boolean }) {
+    const r = await fetch("/api/studio/live", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "start", title: show.title, show_id: show.id, max_cameras: opts.max, approval_required: opts.approval, minutes: 240 }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { setMsg(j.error ?? "Could not start."); return; }
+    setCode(j.code);
+    const q = new URLSearchParams(params.toString()); q.set("live", j.live.id); router.replace(`/school/studio/console?${q}`);
+  }
+  async function newCode() {
+    const r = await cams.act({ action: "new_code", minutes: 240 });
+    if (r.ok) setCode(r.data.code);
+  }
+  useEffect(() => {
+    if (!code) { setQr(null); return; }
+    QRCode.toDataURL(`${location.origin}/studio/join?code=${code}`, { margin: 1, width: 220 }).then(setQr, () => setQr(null));
+  }, [code]);
+
+  // Right-hand panels
+  const [tab, setTab] = useState<"bible" | "songs" | "cameras" | "listen" | "captions" | "add">("bible");
+  const waiting = cams.cameras.filter(c => c.status === "waiting").length;
+
+  const add = (it: Item) => { edit(s => ({ ...s, items: [...s.items, it] })); setMsg(`Added "${it.title}" to the order.`); };
+
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
+      {/* Top bar */}
+      <header className="flex flex-wrap items-center gap-2 border-b border-white/10 px-3 py-2">
+        <a href="/school/studio" className="text-xs text-slate-400 hover:text-white">← Studio</a>
+        <input value={show.title} onChange={e => edit(s => ({ ...s, title: e.target.value }))} className="min-w-0 flex-1 bg-transparent text-base font-semibold focus:outline-none" aria-label="Title" />
+        <select value={show.kind} onChange={e => edit(s => ({ ...s, kind: e.target.value }))} className="rounded-md bg-white/10 px-2 py-1 text-xs" aria-label="Kind">
+          {SHOW_KINDS.map(k => <option key={k.id} value={k.id}>{k.label}</option>)}
+        </select>
+        <button className={`${btn} ${dirty ? "bg-amber-400 text-black hover:bg-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={save} disabled={saving}>{saving ? "Saving…" : dirty ? "Save changes" : "Saved"}</button>
+        <span className="mx-1 h-5 w-px bg-white/10" />
+        <button className={`${btn} bg-brand-600 text-white hover:bg-brand-500`} onClick={openOutput}>Open output window</button>
+        <button className={`${btn} ${program.black ? "bg-rose-600 text-white" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={() => put(p => ({ ...p, black: !p.black }))} title="B">Black</button>
+        <button className={`${btn} ${program.clear ? "bg-amber-400 text-black" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={() => put(p => ({ ...p, clear: !p.clear }))} title="C">Clear</button>
+        <button className={`${btn} ${program.logo ? "bg-emerald-500 text-black" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={() => put(p => ({ ...p, logo: !p.logo }))} title="L" disabled={!school.logo}>Logo</button>
+        {msg ? <span className="text-xs text-slate-300" role="status">{msg}</span> : null}
+      </header>
+
+      <div className="grid min-h-0 flex-1 grid-cols-[230px_minmax(0,1fr)_360px]">
+        {/* Order of service */}
+        <aside className="flex min-h-0 flex-col border-r border-white/10">
+          <div className="flex items-center justify-between px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+            <span>Order</span><button className="text-brand-300 hover:text-white" onClick={() => setTab("add")}>+ Add</button>
+          </div>
+          <ol className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+            {show.items.length === 0 ? <li className="px-2 py-6 text-center text-xs text-slate-500">Nothing yet. Add slides, a Bible reading, songs, pictures, videos or the cameras.</li> : null}
+            {show.items.map((it, i) => (
+              <li key={it.id} className={`group mb-1 rounded-md ${current?.key === it.id ? "bg-brand-600/30 ring-1 ring-brand-400/60" : "hover:bg-white/5"}`}>
+                <button className="w-full px-2 py-1.5 text-left" onClick={() => open(it)}>
+                  <span className="block text-[10px] uppercase tracking-wider text-slate-400">{i + 1}. {TYPE_LABEL[it.type]}</span>
+                  <span className="block truncate text-sm">{it.title || TYPE_LABEL[it.type]}</span>
+                </button>
+                <div className="hidden gap-1 px-2 pb-1.5 group-hover:flex">
+                  <button className="text-[11px] text-slate-400 hover:text-white" disabled={i === 0} onClick={() => edit(s => { const a = [...s.items]; [a[i - 1], a[i]] = [a[i]!, a[i - 1]!]; return { ...s, items: a }; })}>↑</button>
+                  <button className="text-[11px] text-slate-400 hover:text-white" disabled={i === show.items.length - 1} onClick={() => edit(s => { const a = [...s.items]; [a[i + 1], a[i]] = [a[i]!, a[i + 1]!]; return { ...s, items: a }; })}>↓</button>
+                  <button className="ml-auto text-[11px] text-rose-300 hover:text-rose-100" onClick={() => edit(s => ({ ...s, items: s.items.filter(x => x.id !== it.id) }))}>Remove</button>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </aside>
+
+        {/* Monitors and slides */}
+        <section className="flex min-h-0 flex-col">
+          <div className="grid grid-cols-2 gap-3 p-3">
+            <div>
+              <div className="mb-1 flex items-center justify-between text-xs"><span className="font-semibold uppercase tracking-wider text-slate-400">Preview</span>
+                <button className={`${btn} bg-emerald-500 text-black hover:bg-emerald-400`} disabled={!preview} onClick={() => take(preview, current?.slides.indexOf(preview!) ?? undefined)}>Take live ⏎</button></div>
+              <div className="overflow-hidden rounded-md ring-1 ring-white/15"><Stage program={{ ...program, slide: preview, black: false, clear: false }} streams={cams.streams} school={school} monitor /></div>
+            </div>
+            <div>
+              <div className="mb-1 flex items-center justify-between text-xs"><span className="font-semibold uppercase tracking-wider text-rose-300">● Live</span>
+                <span className="flex gap-1"><button className={dark} onClick={() => step(-1)}>◀ Prev</button><button className={dark} onClick={() => step(1)}>Next ▶</button></span></div>
+              <div className="overflow-hidden rounded-md ring-2 ring-rose-500/70"><Stage program={program} streams={cams.streams} school={school} monitor /></div>
+            </div>
+          </div>
+          <div className="flex items-center justify-between border-t border-white/10 px-3 py-2 text-xs">
+            <span className="font-semibold text-slate-300">{current ? current.label : "Choose an item from the order, or a Bible passage or song on the right"}</span>
+            {current ? <span className="text-slate-500">{current.slides.length} slide{current.slides.length === 1 ? "" : "s"} · click to preview, double-click to show</span> : null}
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+            {current && !current.slides.length ? <p className="py-6 text-center text-sm text-slate-500">{show.items.find(i => i.id === current.key)?.type === "camera" ? "No phone camera is connected yet: open the Cameras tab." : bibleErr ?? "Loading…"}</p> : null}
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-2">
+              {current?.slides.map((s, i) => (
+                <button key={i} onClick={() => setPreview(s)} onDoubleClick={() => take(s, i)}
+                  className={`overflow-hidden rounded-md text-left ring-2 ${pos === i ? "ring-rose-500" : preview === s ? "ring-emerald-400" : "ring-transparent hover:ring-white/30"}`}>
+                  <Stage program={{ ...EMPTY_PROGRAM, theme, slide: s }} streams={cams.streams} monitor />
+                  <span className="block truncate bg-white/5 px-2 py-1 text-[11px] text-slate-300">{i + 1}. {s.kind === "song" ? s.label : s.kind === "bible" ? s.title : s.title || s.kind}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Tools */}
+        <aside className="flex min-h-0 flex-col border-l border-white/10">
+          <nav className="flex flex-wrap gap-1 border-b border-white/10 p-2 text-xs" role="tablist">
+            {([["bible", "Bible"], ["songs", "Songs"], ["cameras", `Cameras${waiting ? ` (${waiting})` : ""}`], ["listen", "Listen"], ["captions", "Captions & look"], ["add", "Add"]] as const).map(([id, label]) => (
+              <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`rounded px-2 py-1 font-semibold ${tab === id ? "bg-white text-slate-900" : "text-slate-300 hover:bg-white/10"} ${id === "cameras" && waiting ? "animate-pulse" : ""}`}>{label}</button>
+            ))}
+          </nav>
+          <div className="min-h-0 flex-1 overflow-y-auto p-3 text-sm">
+            {tab === "bible" ? <BiblePanel bible={bible} tcode={tcode} setTcode={setTcode} error={bibleErr}
+              onOpen={(r, label) => { if (!bible) return; setCurrent({ key: `bible:${label}`, label: `${label} (${bible.code.toUpperCase()})`, slides: passageSlides(bible, r).map(s => ({ kind: "bible", title: s.title, body: s.body })) }); setPos(-1); }}
+              onAdd={(label) => add({ id: newItemId(), type: "bible", title: label, ref: label, translation: tcode })} /> : null}
+            {tab === "songs" ? <SongsPanel songs={songs} loading={songsApi.loading}
+              onOpen={s => { setCurrent({ key: `song:${s.id}`, label: s.title, slides: songSlides(s.sections).map(sl => ({ kind: "song", title: s.title, label: sl.label, lines: sl.lines })) }); setPos(-1); }}
+              onAdd={s => add({ id: newItemId(), type: "song", title: s.title, songId: s.id })} /> : null}
+            {tab === "cameras" ? <CamerasPanel cams={cams} liveId={liveId} code={code} qr={qr} onStart={startLive} onNewCode={newCode} program={program} put={put}
+              onPreview={c => setPreview({ kind: "camera", cameraId: c.id, title: c.name })} onTake={c => take({ kind: "camera", cameraId: c.id, title: c.name })}
+              onEnd={async () => { await cams.act({ action: "end" }); setCode(null); const q = new URLSearchParams(params.toString()); q.delete("live"); router.replace(`/school/studio/console?${q}`); }} /> : null}
+            {tab === "listen" ? <ListenPanel bible={bible} songs={songs} put={put} program={program}
+              onRef={(r, show) => { if (!bible) return; const slides = passageSlides(bible, r).map(s => ({ kind: "bible" as const, title: s.title, body: s.body })); setCurrent({ key: `bible:${formatRef(r)}`, label: formatRef(r), slides }); setPos(-1); if (show) take(slides[0] ?? null, 0); else setPreview(slides[0] ?? null); }}
+              onSong={(id, section, show) => { const s = songs.find(x => x.id === id); if (!s) return; const slides = songSlides(s.sections).map(sl => ({ kind: "song" as const, title: s.title, label: sl.label, lines: sl.lines })); const i = Math.max(0, slides.findIndex(x => x.label.startsWith(s.sections[section]?.label ?? "~"))); setCurrent({ key: `song:${s.id}`, label: s.title, slides }); if (show) take(slides[i] ?? null, i); else setPreview(slides[i] ?? null); }} /> : null}
+            {tab === "captions" ? <CaptionsPanel program={program} put={put} theme={show.theme} setTheme={t => edit(s => ({ ...s, theme: t }))} /> : null}
+            {tab === "add" ? <AddPanel onAdd={add} /> : null}
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Bible */
+
+function BiblePanel({ bible, tcode, setTcode, error, onOpen, onAdd }: { bible: Translation | null; tcode: TranslationCode; setTcode: (c: TranslationCode) => void; error: string | null;
+  onOpen: (r: Ref, label: string) => void; onAdd: (label: string) => void }) {
+  const [q, setQ] = useState("");
+  const [book, setBook] = useState(43);
+  const [chapter, setChapter] = useState(3);
+  const ref = parseRef(q);
+  const hits = useMemo(() => (!ref && bible && q.trim().length > 2 ? search(bible, q, 40) : []), [ref, bible, q]);
+  const verses = bible ? passage(bible, { book, chapter, verse: null, verseEnd: null }) : [];
+  return (
+    <div className="space-y-3">
+      <div className="flex gap-2">
+        <select value={tcode} onChange={e => setTcode(e.target.value as TranslationCode)} className={`${field} w-24`} aria-label="Translation">
+          {TRANSLATIONS.map(t => <option key={t.code} value={t.code}>{t.short}</option>)}
+        </select>
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="John 3:16, Ps 23, or words" className={field} aria-label="Find a passage"
+          onKeyDown={e => { if (e.key === "Enter" && ref) onOpen(ref, formatRef(ref)); }} />
+      </div>
+      {error ? <p className="text-xs text-rose-300">{error}</p> : !bible ? <p className="text-xs text-slate-400">Loading the Bible (once; then it works offline)…</p> : null}
+      {ref ? (
+        <div className="rounded-md bg-white/5 p-2">
+          <p className="font-semibold">{formatRef(ref)}</p>
+          <p className="mt-1 line-clamp-3 text-xs text-slate-300">{bible ? passage(bible, ref).map(v => v.text).join(" ") : ""}</p>
+          <div className="mt-2 flex gap-1"><button className={dark} onClick={() => onOpen(ref, formatRef(ref))}>Open slides</button><button className={dark} onClick={() => onAdd(formatRef(ref))}>Add to order</button></div>
+        </div>
+      ) : null}
+      {hits.length ? (
+        <ul className="space-y-1">{hits.map(h => (
+          <li key={h.label}><button className="w-full rounded-md px-2 py-1.5 text-left hover:bg-white/5" onClick={() => onOpen(h.ref, h.label)}>
+            <span className="text-xs font-semibold text-brand-300">{h.label}</span><span className="block line-clamp-2 text-xs text-slate-300">{h.text}</span></button></li>
+        ))}</ul>
+      ) : null}
+      {!q ? (
+        <div className="space-y-2">
+          <div className="flex gap-2">
+            <select value={book} onChange={e => { setBook(Number(e.target.value)); setChapter(1); }} className={field} aria-label="Book">{BOOKS.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</select>
+            <select value={chapter} onChange={e => setChapter(Number(e.target.value))} className={`${field} w-20`} aria-label="Chapter">
+              {Array.from({ length: bible?.books[book - 1]?.c.length ?? 1 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+            </select>
+            <button className={dark} onClick={() => onOpen({ book, chapter, verse: null, verseEnd: null }, `${BOOKS[book - 1]!.name} ${chapter}`)}>Open</button>
+          </div>
+          <ol className="space-y-1">{verses.map(v => (
+            <li key={v.verse}><button className="w-full rounded px-2 py-1 text-left text-xs leading-relaxed hover:bg-white/5"
+              onClick={() => onOpen({ book, chapter, verse: v.verse, verseEnd: null }, formatRef({ book, chapter, verse: v.verse, verseEnd: null }))}><b className="text-brand-300">{v.verse}</b> {v.text}</button></li>
+          ))}</ol>
+        </div>
+      ) : null}
+      {bible ? <p className="text-[11px] text-slate-500">{bible.name} ({bible.licence.toLowerCase()}).</p> : null}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Songs */
+
+function SongsPanel({ songs, loading, onOpen, onAdd }: { songs: Song[]; loading: boolean; onOpen: (s: Song) => void; onAdd: (s: Song) => void }) {
+  const [q, setQ] = useState("");
+  const low = q.toLowerCase();
+  const list = songs.filter(s => !low || s.title.toLowerCase().includes(low) || s.lyrics.toLowerCase().includes(low)).slice(0, 100);
+  return (
+    <div className="space-y-2">
+      <input value={q} onChange={e => setQ(e.target.value)} placeholder="Find a song by title or words" className={field} aria-label="Find a song" />
+      {loading ? <p className="text-xs text-slate-400">Loading songs…</p> : !songs.length ? <p className="text-xs text-slate-400">No songs yet. Add them in Studio → Songs (paste the words; verses and chorus are found for you).</p> : null}
+      <ul className="space-y-1">{list.map(s => (
+        <li key={s.id} className="rounded-md hover:bg-white/5">
+          <button className="w-full px-2 pt-1.5 text-left" onClick={() => onOpen(s)}><span className="font-medium">{s.title}</span><span className="block truncate text-xs text-slate-400">{s.sections[0]?.lines[0] ?? ""}</span></button>
+          <div className="flex gap-1 px-2 pb-1.5 pt-1"><button className={dark} onClick={() => onOpen(s)}>Open</button><button className={dark} onClick={() => onAdd(s)}>Add to order</button></div>
+        </li>
+      ))}</ul>
+      <a href="/school/studio?tab=songs" target="_blank" rel="noreferrer" className="block pt-2 text-xs text-brand-300 hover:text-white">Add or edit songs ↗</a>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Cameras */
+
+function CamerasPanel({ cams, liveId, code, qr, onStart, onNewCode, onEnd, onPreview, onTake, program, put }: {
+  cams: ReturnType<typeof useCameras>; liveId: string | null; code: string | null; qr: string | null; onStart: (o: { max: number; approval: boolean }) => void; onNewCode: () => void; onEnd: () => void;
+  onPreview: (c: Camera) => void; onTake: (c: Camera) => void; program: Program; put: (f: (p: Program) => Program) => void;
+}) {
+  const [max, setMax] = useState(5);
+  const [approval, setApproval] = useState(true);
+  const [note, setNote] = useState("");
+  if (!liveId) return (
+    <div className="space-y-3">
+      <p className="text-slate-300">Up to five phones can be cameras. Each person opens <b>{typeof location !== "undefined" ? location.host : ""}/studio/join</b>, types a code and is let in by you. The video comes straight to this computer: best when the phones and this computer share the same Wi-Fi.</p>
+      <label className="block text-xs">Cameras at once
+        <select value={max} onChange={e => setMax(Number(e.target.value))} className={field}>{[1, 2, 3, 4, 5].map(n => <option key={n}>{n}</option>)}</select></label>
+      <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={approval} onChange={e => setApproval(e.target.checked)} /> I let each phone in myself (recommended)</label>
+      <button className={`${btn} bg-brand-600 text-white hover:bg-brand-500`} onClick={() => onStart({ max, approval })}>Start phone cameras</button>
+    </div>
+  );
+  const live = cams.live;
+  const codeOpen = live ? Date.parse(live.code_expires_at) > Date.now() : false;
+  return (
+    <div className="space-y-3">
+      {cams.error ? <p className="text-xs text-rose-300">{cams.error}</p> : null}
+      <div className="rounded-md bg-white/5 p-3">
+        {code && codeOpen ? (
+          <div className="flex items-center gap-3">
+            {qr ? <img src={qr} alt="Scan to join as a camera" className="h-24 w-24 rounded bg-white p-1" /> : null}
+            <div><p className="text-xs text-slate-400">Camera code</p><p className="font-mono text-3xl font-bold tracking-[0.25em]">{code}</p>
+              <p className="text-[11px] text-slate-400">Scan, or open /studio/join</p></div>
+          </div>
+        ) : <p className="text-xs text-slate-300">{codeOpen ? "The code was shown when the session started. Make a new one to show it again." : "The code is closed: no new phones can join."}</p>}
+        <div className="mt-2 flex flex-wrap gap-1">
+          <button className={dark} onClick={onNewCode}>New code</button>
+          {codeOpen ? <button className={dark} onClick={() => cams.act({ action: "close_code" })}>Close code</button> : null}
+          <label className="flex items-center gap-1 text-[11px]"><input type="checkbox" checked={live?.approval_required ?? true} onChange={e => cams.act({ action: "settings", approval_required: e.target.checked })} />Let in by hand</label>
+          <button className={`${btn} ml-auto bg-rose-700 text-white hover:bg-rose-600`} onClick={() => { if (confirm("End the live session? All phones are disconnected.")) onEnd(); }}>End session</button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1 text-xs">
+        <span className="text-slate-400">Camera with slides:</span>
+        {(["full", "pip", "split", "lower"] as const).map(l => <button key={l} className={`${btn} ${program.layout === l ? "bg-white text-slate-900" : "bg-white/10 text-white"}`} onClick={() => put(p => ({ ...p, layout: l }))}>{{ full: "Behind", pip: "Corner", split: "Side by side", lower: "Words below" }[l]}</button>)}
+        {program.camera ? <button className={`${btn} bg-rose-700 text-white`} onClick={() => put(p => ({ ...p, camera: null }))}>Camera off</button> : null}
+      </div>
+
+      {!cams.cameras.length ? <p className="text-xs text-slate-400">No phones yet.</p> : null}
+      <ul className="space-y-2">{cams.cameras.map(c => (
+        <li key={c.id} className="rounded-md bg-white/5 p-2">
+          <div className="flex items-center justify-between">
+            <span className="font-medium">{c.name}</span>
+            <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${c.state === "live" && cams.links[c.id] === "connected" ? "bg-rose-600" : c.state === "waiting" ? "bg-amber-400 text-black" : c.state === "lost" ? "bg-slate-600" : "bg-slate-700"}`}>
+              {c.state === "waiting" ? "wants to join" : c.state === "lost" ? "connection lost" : cams.links[c.id] === "connected" ? "live" : "connecting"}</span>
+          </div>
+          {c.status === "approved" ? <div className="mt-2 aspect-video overflow-hidden rounded bg-black" style={{ containerType: "size" }}><CamVideo stream={cams.streams.get(c.id)} /></div> : null}
+          <div className="mt-2 flex flex-wrap gap-1">
+            {c.status === "waiting" ? <><button className={`${btn} bg-emerald-500 text-black`} onClick={() => cams.approve(c.id)}>Let in</button><button className={dark} onClick={() => cams.refuse(c.id)}>Refuse</button></> : (
+              <>
+                <button className={dark} onClick={() => onPreview(c)}>Preview</button>
+                <button className={`${btn} bg-rose-600 text-white`} onClick={() => onTake(c)}>Full screen live</button>
+                <button className={`${btn} ${program.camera === c.id ? "bg-white text-slate-900" : "bg-white/10 text-white"}`} onClick={() => put(p => ({ ...p, camera: p.camera === c.id ? null : c.id }))}>With slides</button>
+                <button className={dark} onClick={() => cams.command(c.id, { facing: c.facing === "back" ? "front" : "back" })}>Flip</button>
+                <select value={c.quality} onChange={e => cams.command(c.id, { quality: e.target.value })} className="rounded bg-white/10 px-1 text-xs" aria-label="Quality">
+                  <option value="low">Low</option><option value="medium">720p</option><option value="high">1080p</option></select>
+                <button className={dark} onClick={() => cams.reconnect(c.id)}>Reconnect</button>
+                <button className={`${btn} text-rose-300 hover:bg-white/10`} onClick={() => cams.remove(c.id)}>Remove</button>
+              </>
+            )}
+          </div>
+        </li>
+      ))}</ul>
+      {cams.cameras.some(c => c.status === "approved") ? (
+        <form className="flex gap-1" onSubmit={e => { e.preventDefault(); if (!note.trim()) return; for (const c of cams.cameras) if (c.status === "approved") void cams.command(c.id, { message: note.trim() }); setNote(""); }}>
+          <input value={note} onChange={e => setNote(e.target.value)} maxLength={140} placeholder="Message to all camera phones" className={field} /><button className={dark}>Send</button>
+        </form>
+      ) : null}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Listening assistant */
+
+function ListenPanel({ bible, songs, onRef, onSong, put, program }: { bible: Translation | null; songs: Song[]; onRef: (r: Ref, show: boolean) => void; onSong: (id: string, section: number, show: boolean) => void;
+  put: (f: (p: Program) => Program) => void; program: Program }) {
+  const [items, setItems] = useState<Suggestion[]>([]);
+  const [captions, setCaptions] = useState(false);
+  const seen = useRef(new Set<string>());
+  const ix = useRef<QuoteIndex | null>(null);
+  useEffect(() => { ix.current = null; }, [bible]);
+  const captionsRef = useRef(captions);
+  captionsRef.current = captions;
+  const L = useListen(line => {
+    if (bible && !ix.current) ix.current = buildQuoteIndex(bible);
+    const s = suggest(line, { quotes: ix.current, songs, seen: seen.current });
+    if (s.length) setItems(x => [...s, ...x].slice(0, 30));
+    if (captionsRef.current) put(p => ({ ...p, ticker: line.text }));
+  });
+  const supported = speechSupported();
+  const download = (kind: "txt" | "srt") => {
+    const text = kind === "srt" ? toSrt(L.lines) : toText(L.lines);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    a.download = `transcript-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.${kind}`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  return (
+    <div className="space-y-3">
+      <p className="text-xs leading-relaxed text-slate-400">Listens to the speaker and suggests Bible passages (said or quoted) and songs. Nothing goes on screen until you choose it.
+        The browser&apos;s speech service turns speech into text; Synergy Swift does not record or keep it. Tell the speaker the assistant is listening.</p>
+      {!supported ? <p className="text-xs text-amber-300">Listening needs Chrome or Edge on a computer.</p> : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {L.on ? <button className={`${btn} bg-rose-600 text-white`} onClick={L.stop}>■ Stop listening</button>
+          : <button className={`${btn} bg-emerald-500 text-black`} onClick={L.start} disabled={!supported}>● Start listening</button>}
+        <select value={L.lang} onChange={e => L.setLang(e.target.value)} className="rounded bg-white/10 px-1 py-1 text-xs" aria-label="Language" disabled={L.on}>
+          <option value="en-NG">English (Nigeria)</option><option value="en-GB">English (UK)</option><option value="en-US">English (US)</option><option value="en-GH">English (Ghana)</option><option value="en-KE">English (Kenya)</option>
+        </select>
+        {L.on ? <span className="flex items-center gap-1 text-xs text-rose-300"><span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />Listening</span> : null}
+      </div>
+      <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={captions} onChange={e => { setCaptions(e.target.checked); if (!e.target.checked) put(p => ({ ...p, ticker: null })); }} /> Show what is said as captions on screen</label>
+      {L.error ? <p className="text-xs text-rose-300">{L.error}</p> : null}
+
+      <div>
+        <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-400">Suggestions</p>
+        {!items.length ? <p className="text-xs text-slate-500">None yet.</p> : null}
+        <ul className="space-y-1">{items.map(s => (
+          <li key={`${s.key}-${s.at}`} className="rounded-md bg-white/5 p-2">
+            <p className="font-semibold">{s.label} <span className="text-[10px] font-normal uppercase text-slate-400">{s.kind === "ref" ? "said" : s.kind === "quote" ? `quoted ${s.score}%` : `sung ${s.score}%`}</span></p>
+            <p className="line-clamp-2 text-xs italic text-slate-400">“{s.heard}”</p>
+            <div className="mt-1 flex gap-1">
+              <button className={dark} onClick={() => (s.kind === "song" ? onSong(s.songId, s.section, false) : onRef(s.ref, false))}>Preview</button>
+              <button className={`${btn} bg-rose-600 text-white`} onClick={() => (s.kind === "song" ? onSong(s.songId, s.section, true) : onRef(s.ref, true))}>Show now</button>
+              <button className={`${btn} text-slate-400 hover:bg-white/10`} onClick={() => setItems(x => x.filter(y => y !== s))}>Dismiss</button>
+            </div>
+          </li>
+        ))}</ul>
+      </div>
+
+      <div>
+        <div className="mb-1 flex items-center justify-between"><p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Transcript</p>
+          <span className="flex gap-1"><button className={dark} disabled={!L.lines.length} onClick={() => download("txt")}>TXT</button><button className={dark} disabled={!L.lines.length} onClick={() => download("srt")}>Subtitles</button><button className={dark} disabled={!L.lines.length} onClick={() => { L.clear(); seen.current.clear(); }}>Clear</button></span></div>
+        <div className="max-h-64 space-y-1 overflow-y-auto rounded bg-black/30 p-2 text-xs leading-relaxed text-slate-300">
+          {L.lines.slice(-80).map((l, i) => <p key={i}>{l.text}</p>)}
+          {L.interim ? <p className="text-slate-500">{L.interim}</p> : null}
+          {!L.lines.length && !L.interim ? <p className="text-slate-500">What is said appears here.</p> : null}
+        </div>
+      </div>
+      {program.ticker && !captions ? <button className={dark} onClick={() => put(p => ({ ...p, ticker: null }))}>Remove the message at the bottom</button> : null}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Captions and look */
+
+function CaptionsPanel({ program, put, theme, setTheme }: { program: Program; put: (f: (p: Program) => Program) => void; theme: Theme; setTheme: (t: Theme) => void }) {
+  const [name, setName] = useState(program.lowerThird?.name ?? "");
+  const [role, setRole] = useState(program.lowerThird?.role ?? "");
+  const [ticker, setTicker] = useState(program.ticker ?? "");
+  const t = { ...DEFAULT_THEME, ...theme };
+  const set = (p: Partial<Theme>) => setTheme({ ...theme, ...p });
+  return (
+    <div className="space-y-4">
+      <section className="space-y-2">
+        <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Name caption</p>
+        <input value={name} onChange={e => setName(e.target.value)} placeholder="Name (e.g. Pastor A. Bello)" className={field} maxLength={80} />
+        <input value={role} onChange={e => setRole(e.target.value)} placeholder="Role or topic (optional)" className={field} maxLength={120} />
+        <div className="flex gap-1">
+          <button className={`${btn} bg-rose-600 text-white`} disabled={!name.trim()} onClick={() => put(p => ({ ...p, lowerThird: { name: name.trim(), role: role.trim() || undefined } }))}>Show</button>
+          <button className={dark} disabled={!program.lowerThird} onClick={() => put(p => ({ ...p, lowerThird: null }))}>Hide</button>
+        </div>
+      </section>
+      <section className="space-y-2">
+        <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Scrolling message</p>
+        <input value={ticker} onChange={e => setTicker(e.target.value)} placeholder="e.g. Welcome to our Founders' Day service" className={field} maxLength={300} />
+        <div className="flex gap-1">
+          <button className={`${btn} bg-rose-600 text-white`} disabled={!ticker.trim()} onClick={() => put(p => ({ ...p, ticker: ticker.trim() }))}>Show</button>
+          <button className={dark} disabled={!program.ticker} onClick={() => put(p => ({ ...p, ticker: null }))}>Hide</button>
+        </div>
+      </section>
+      <section className="space-y-2">
+        <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Look (saved with the presentation)</p>
+        <div className="grid grid-cols-3 gap-2 text-xs">
+          <label>Background<input type="color" value={t.background} onChange={e => set({ background: e.target.value })} className="mt-1 h-8 w-full rounded" /></label>
+          <label>Words<input type="color" value={t.color} onChange={e => set({ color: e.target.value })} className="mt-1 h-8 w-full rounded" /></label>
+          <label>Highlight<input type="color" value={t.accent} onChange={e => set({ accent: e.target.value })} className="mt-1 h-8 w-full rounded" /></label>
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          <label>Font<select value={t.font} onChange={e => set({ font: e.target.value as "sans" | "serif" })} className={field}><option value="sans">Clean</option><option value="serif">Classic</option></select></label>
+          <label>Align<select value={t.align} onChange={e => set({ align: e.target.value as "center" | "left" })} className={field}><option value="center">Centre</option><option value="left">Left</option></select></label>
+        </div>
+        <label className="block text-xs">Background picture link (https, optional)<input value={t.backgroundImage ?? ""} onChange={e => set({ backgroundImage: e.target.value.trim() || null })} placeholder="https://…" className={field} /></label>
+        <button className={dark} onClick={() => setTheme({})}>Back to the standard look</button>
+      </section>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Add items */
+
+function AddPanel({ onAdd }: { onAdd: (it: Item) => void }) {
+  const [type, setType] = useState<"text" | "announcement" | "image" | "video" | "camera">("text");
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [url, setUrl] = useState("");
+  const okUrl = /^https:\/\//i.test(url.trim());
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const id = newItemId();
+    if (type === "text" || type === "announcement") onAdd({ id, type, title: title.trim() || (type === "text" ? "Slide" : "Announcement"), body });
+    else if (type === "image" || type === "video") { if (!okUrl) return; onAdd({ id, type, title: title.trim() || (type === "image" ? "Picture" : "Video"), url: url.trim() }); }
+    else onAdd({ id, type: "camera", title: title.trim() || "Cameras" });
+    setTitle(""); setBody(""); setUrl("");
+  }
+  return (
+    <form className="space-y-2" onSubmit={submit}>
+      <p className="text-xs text-slate-400">Bible readings and songs are added from their tabs.</p>
+      <select value={type} onChange={e => setType(e.target.value as typeof type)} className={field} aria-label="Kind">
+        <option value="text">Words on a slide</option><option value="announcement">Announcement</option><option value="image">Picture (link)</option><option value="video">Video (YouTube or a video link)</option><option value="camera">The phone cameras</option>
+      </select>
+      <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Title" className={field} maxLength={160} />
+      {type === "text" || type === "announcement" ? <textarea value={body} onChange={e => setBody(e.target.value)} rows={6} placeholder={"The words.\nA line with --- starts a new slide."} className={field} maxLength={4000} /> : null}
+      {type === "image" || type === "video" ? <input value={url} onChange={e => setUrl(e.target.value)} placeholder="https://…" className={field} /> : null}
+      <button className={`${btn} bg-brand-600 text-white hover:bg-brand-500`} disabled={(type === "image" || type === "video") && !okUrl}>Add to order</button>
+    </form>
+  );
+}

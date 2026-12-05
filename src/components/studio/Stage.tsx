@@ -1,0 +1,120 @@
+"use client";
+/**
+ * What the projector shows, drawn from a Program: the slide (text, Bible, song, picture, video or a
+ * camera), the layout with a camera, a name caption, a scrolling message and the school's logo.
+ * The same drawing is used for the output window and the console's small preview and live monitors,
+ * so what the operator sees is what the hall sees. Sizes follow the box (16:9), not the screen.
+ */
+import { useEffect, useRef } from "react";
+import { DEFAULT_THEME, videoEmbed, type Program, type Slide } from "@/lib/studio/show";
+
+export type Streams = Map<string, MediaStream>;
+
+export function CamVideo({ stream, muted = true, className = "" }: { stream: MediaStream | null | undefined; muted?: boolean; className?: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const v = ref.current;
+    if (!v) return;
+    if (v.srcObject !== (stream ?? null)) v.srcObject = stream ?? null;
+    if (stream) v.play().catch(() => undefined);
+  }, [stream]);
+  return stream
+    ? <video ref={ref} autoPlay playsInline muted={muted} className={`h-full w-full bg-black object-cover ${className}`} />
+    : <div className={`grid h-full w-full place-items-center bg-slate-900 text-[2.2cqw] text-slate-400 ${className}`}>Camera not connected</div>;
+}
+
+/** Font size that keeps long passages on one screen. */
+const fit = (chars: number, base: number) => base * Math.max(0.42, Math.min(1, Math.sqrt(260 / Math.max(chars, 1))));
+
+function SlideBody({ slide, streams, monitor, videoKey }: { slide: Slide; streams: Streams; monitor?: boolean; videoKey?: number }) {
+  if (slide.kind === "image") return <img src={slide.url} alt={slide.title ?? ""} className="absolute inset-0 h-full w-full object-contain" />;
+  if (slide.kind === "camera") return <div className="absolute inset-0"><CamVideo stream={streams.get(slide.cameraId)} /></div>;
+  if (slide.kind === "video") {
+    if (monitor) return <div className="absolute inset-0 grid place-items-center bg-black text-[3cqw] text-white/80">▶ {slide.title || "Video"}</div>;
+    const v = videoEmbed(slide.url);
+    return v.kind === "youtube"
+      ? <iframe key={videoKey} src={v.src} title={slide.title ?? "Video"} className="absolute inset-0 h-full w-full" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen />
+      : <video key={videoKey} src={v.src} autoPlay playsInline controls={false} className="absolute inset-0 h-full w-full bg-black object-contain" />;
+  }
+  if (slide.kind === "song") {
+    const chars = slide.lines.join(" ").length;
+    return (
+      <div className="flex h-full flex-col justify-center px-[6cqw]">
+        {slide.lines.map((l, i) => <p key={i} className="font-semibold leading-tight" style={{ fontSize: `${fit(chars, 4.6)}cqw` }}>{l}</p>)}
+      </div>
+    );
+  }
+  const body = slide.body;
+  return (
+    <div className="flex h-full flex-col justify-center gap-[2cqw] px-[6cqw]">
+      {slide.kind === "text" && slide.title ? <h2 className="font-bold leading-tight" style={{ fontSize: `${body ? 4.4 : 6.5}cqw`, color: "var(--accent)" }}>{slide.title}</h2> : null}
+      {body ? <p className="whitespace-pre-line font-medium leading-snug" style={{ fontSize: `${fit(body.length, slide.kind === "bible" ? 4.4 : 4.8)}cqw` }}>{body}</p> : null}
+      {slide.kind === "bible" ? <p className="font-semibold" style={{ fontSize: "2.6cqw", color: "var(--accent)" }}>{slide.title}</p> : null}
+      {slide.kind === "text" && slide.small ? <p className="opacity-75" style={{ fontSize: "2.2cqw" }}>{slide.small}</p> : null}
+    </div>
+  );
+}
+
+export function Stage({ program, streams, school, monitor = false, videoKey, className = "" }: {
+  program: Program; streams: Streams; school?: { name: string; logo: string | null } | null; monitor?: boolean; videoKey?: number; className?: string;
+}) {
+  const t = { ...DEFAULT_THEME, ...program.theme };
+  const slide = program.slide;
+  const cam = program.camera ? streams.get(program.camera) : undefined;
+  const hasCam = Boolean(program.camera) && !(slide?.kind === "camera");
+  const layout = hasCam ? program.layout : "full";
+  const showSlide = Boolean(slide) && !program.clear;
+  const style = {
+    containerType: "size", background: t.backgroundImage ? `center / cover no-repeat url("${t.backgroundImage}"), ${t.background}` : t.background, color: t.color,
+    fontFamily: t.font === "serif" ? "Georgia, 'Times New Roman', serif" : "system-ui, 'Segoe UI', Roboto, sans-serif", textAlign: t.align, ["--accent" as string]: t.accent
+  } as React.CSSProperties;
+  return (
+    <div className={`relative aspect-video w-full select-none overflow-hidden ${className}`} style={style}>
+      {/* A camera behind, beside or under the slide. */}
+      {hasCam && layout === "full" ? <div className="absolute inset-0"><CamVideo stream={cam} /></div> : null}
+      {hasCam && layout === "lower" ? <div className="absolute inset-0"><CamVideo stream={cam} /></div> : null}
+      {hasCam && layout === "split" ? <div className="absolute inset-y-0 left-0 w-1/2"><CamVideo stream={cam} /></div> : null}
+
+      {showSlide && slide ? (
+        layout === "lower" ? (
+          slide.kind === "image" || slide.kind === "video" || slide.kind === "camera" ? null : (
+            <div className="absolute inset-x-[3cqw] bottom-[3cqw] rounded-[1cqw] bg-black/70 py-[1.6cqw]">
+              <div className="px-[2cqw]">
+                {slide.kind === "song" ? slide.lines.map((l, i) => <p key={i} className="font-semibold leading-tight" style={{ fontSize: "3.2cqw" }}>{l}</p>)
+                  : <p className="font-medium leading-snug" style={{ fontSize: "2.8cqw" }}>{slide.kind === "bible" ? `${slide.body}  (${slide.title})` : slide.kind === "text" ? [slide.title, slide.body].filter(Boolean).join(": ") : ""}</p>}
+              </div>
+            </div>
+          )
+        ) : (
+          <div className={`absolute ${layout === "split" ? "inset-y-0 right-0 w-1/2" : "inset-0"} ${hasCam && layout === "full" && slide.kind !== "image" && slide.kind !== "video" ? "bg-black/55" : ""}`} style={{ containerType: "size" }}>
+            <SlideBody slide={slide} streams={streams} monitor={monitor} videoKey={videoKey} />
+          </div>
+        )
+      ) : null}
+
+      {hasCam && layout === "pip" ? <div className="absolute bottom-[3cqw] right-[3cqw] aspect-video w-[30%] overflow-hidden rounded-[0.8cqw] shadow-2xl ring-2 ring-white/70"><CamVideo stream={cam} /></div> : null}
+
+      {program.lowerThird ? (
+        <div className="absolute bottom-[8cqw] left-[4cqw] max-w-[70%] text-left">
+          <div className="rounded-t-[0.6cqw] px-[2cqw] py-[0.8cqw] text-[3.4cqw] font-bold leading-tight text-black" style={{ background: t.accent }}>{program.lowerThird.name}</div>
+          {program.lowerThird.role ? <div className="rounded-b-[0.6cqw] bg-black/80 px-[2cqw] py-[0.6cqw] text-[2.2cqw] text-white">{program.lowerThird.role}</div> : null}
+        </div>
+      ) : null}
+
+      {program.ticker ? (
+        <div className="absolute inset-x-0 bottom-0 overflow-hidden whitespace-nowrap bg-black/80 py-[0.8cqw] text-[2.4cqw] font-semibold text-white">
+          <span className="inline-block animate-[ss-ticker_22s_linear_infinite] pl-[100%]">{program.ticker}</span>
+        </div>
+      ) : null}
+
+      {program.logo && school?.logo ? (
+        program.clear || !slide
+          ? <div className="absolute inset-0 grid place-items-center"><img src={school.logo} alt={school.name} className="max-h-[45%] max-w-[45%] object-contain" /></div>
+          : <img src={school.logo} alt="" className="absolute right-[2cqw] top-[2cqw] h-[8cqw] w-auto object-contain opacity-90" />
+      ) : null}
+
+      {program.black ? <div className="absolute inset-0 bg-black" /> : null}
+      <style>{`@keyframes ss-ticker { from { transform: translateX(0) } to { transform: translateX(-100%) } }`}</style>
+    </div>
+  );
+}

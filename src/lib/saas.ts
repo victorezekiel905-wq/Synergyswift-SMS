@@ -57,7 +57,8 @@ export const MODULE_CATALOGUE = [
   { key: "messaging", label: "Email, WhatsApp & SMS broadcasts", group: "engagement" },
   { key: "elections", label: "Elections & voting", group: "engagement" },
   { key: "sen", label: "SEN engagement", group: "engagement" },
-  { key: "ai", label: "AI assistant", group: "engagement" }
+  { key: "ai", label: "AI assistant", group: "engagement" },
+  { key: "studio", label: "Presentation & live studio (assemblies, worship, events)", group: "engagement" }
 ] as const satisfies readonly { key: string; label: string; group: ModuleGroup }[];
 
 export type ModuleKey = (typeof MODULE_CATALOGUE)[number]["key"];

@@ -16,6 +16,7 @@ const CACHE = "educlass-static-v5";
 // the data is fetched by the page, and the register and the portals' "today"
 // views keep their own copy on the device (removed on sign-out).
 const PAGES = "educlass-pages-v2";
+const BIBLES = "ss-bibles-v1";
 const OFFLINE_PAGES = ["/school/attendance", "/student", "/teacher", "/parent"];
 // The exam room (/exam/<id>) too: its page holds no data, and the exam in progress is kept on the
 // device, so a student who reloads without a connection carries on writing.
@@ -30,7 +31,7 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE && k !== PAGES && !k.startsWith("ecf-content-")).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE && k !== PAGES && k !== BIBLES && !k.startsWith("ecf-content-")).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 self.addEventListener("fetch", (event) => {
@@ -43,6 +44,16 @@ self.addEventListener("fetch", (event) => {
   // Content packages: always the network; a copy kept for offline use when there is none.
   if (url.pathname.startsWith("/pkg/")) {
     event.respondWith(fetch(req).catch(() => offlinePackageFile(url)));
+    return;
+  }
+
+  // Bible texts for the presentation studio (public domain, the same for every school): kept on the
+  // device after the first use, so the projector still shows scripture when the internet drops.
+  if (/^\/bible\/[a-z0-9]+\.json$/.test(url.pathname)) {
+    event.respondWith(caches.open(BIBLES).then((c) => c.match(req).then((hit) => hit || fetch(req).then((res) => {
+      if (res.ok && res.status === 200 && /json/i.test(res.headers.get("content-type") || "")) c.put(req, res.clone());
+      return res;
+    }))));
     return;
   }
 
