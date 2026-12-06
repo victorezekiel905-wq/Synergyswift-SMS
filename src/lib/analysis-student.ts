@@ -88,10 +88,10 @@ export function homeworkStats(work: { id: string; due_at: string | null; subject
   };
 }
 
-/** Tests: online exams and practice, as percentages, newest first. */
+/** Tests: online exams and practice, newest first: the actual score and the percentage. */
 export function testScores(rows: { title: string; at: string | null; score: number | string | null; max: number | string | null }[]) {
   const list = rows.filter(r => r.at && Number(r.max) > 0 && r.score !== null)
-    .map(r => ({ title: r.title, at: r.at!, percent: r1((Number(r.score) / Number(r.max)) * 100) }))
+    .map(r => ({ title: r.title, at: r.at!, score: Number(r.score), max: Number(r.max), percent: r1((Number(r.score) / Number(r.max)) * 100) }))
     .sort((a, b) => b.at.localeCompare(a.at));
   return { count: list.length, average: list.length ? r1(list.reduce((a, b) => a + b.percent, 0) / list.length) : null, recent: list.slice(0, 10) };
 }

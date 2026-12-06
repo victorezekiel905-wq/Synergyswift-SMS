@@ -53,7 +53,8 @@ describe("a child's analysis", () => {
   it("tests: percentages, newest first", () => {
     const t = testScores([{ title: "Quiz 1", at: "2026-10-01", score: 15, max: 20 }, { title: "Quiz 2", at: "2026-11-01", score: 9, max: 10 }, { title: "Not marked", at: "2026-11-02", score: null, max: 10 }]);
     expect(t).toMatchObject({ count: 2, average: 82.5 });
-    expect(t.recent[0]).toMatchObject({ title: "Quiz 2", percent: 90 });
+    expect(t.recent[0]).toMatchObject({ title: "Quiz 2", score: 9, max: 10, percent: 90 });
+    expect(t.recent[1]).toMatchObject({ score: 15, max: 20, percent: 75 });
   });
 
   it("notes are worded for the parent or for the student, worst first", () => {

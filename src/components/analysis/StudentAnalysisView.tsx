@@ -81,7 +81,7 @@ export default function StudentAnalysisView({ a, currency, forParent }: { a: Stu
               <Figure label="Practice sessions" value={num(a.tests.practice.count)} />
               <Figure label="Practice average" value={a.tests.practice.average === null ? "—" : `${a.tests.practice.average}%`} />
             </Figures>
-            <Table head={["Exam", "Score"]} rows={a.tests.exams.recent.map(e => [<span key="t">{e.title}<span className="block text-xs text-slate-500">{fmtDate(e.at)}</span></span>, `${e.percent}%`])} />
+            <Table head={["Exam", "Score"]} rows={a.tests.exams.recent.map(e => [<span key="t">{e.title}<span className="block text-xs text-slate-500">{fmtDate(e.at)}</span></span>, e.max ? `${e.score} / ${e.max} (${e.percent}%)` : `${e.percent}%`])} />
           </Card>
         )}
 

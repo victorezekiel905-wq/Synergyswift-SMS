@@ -596,17 +596,17 @@ function Marking({ exam, reload: reloadExam }: { exam: Exam; reload: () => void 
     <div>
       <section className="card mb-4 p-4" aria-label="Send results">
         <h3 className="text-sm font-semibold">Send results</h3>
-        <p className="mt-0.5 text-xs text-slate-500">When marking is done. Only marked scripts are sent; send again after marking the rest.</p>
+        <p className="mt-0.5 text-xs text-slate-500">When marking is done. Once sent, each student and their parents see the score (for example 34 / 40 and 85%). Only marked scripts are sent; send again after marking the rest.</p>
         <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-sm">
           <label className="flex items-center gap-2"><input type="checkbox" checked disabled /> Students&apos; dashboards</label>
-          <label className="flex items-center gap-2"><input type="checkbox" checked={sendTo.parents} onChange={e => setSendTo({ ...sendTo, parents: e.target.checked })} /> Parents (parent app)</label>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={sendTo.parents} onChange={e => setSendTo({ ...sendTo, parents: e.target.checked })} /> Parents (message them too)</label>
           <label className="flex items-center gap-2" title="Each score, scaled to the result part chosen in Settings (for example CA1 out of 20), goes on the term score sheet the report card is made from.">
             <input type="checkbox" checked={sendTo.report} onChange={e => setSendTo({ ...sendTo, report: e.target.checked })} /> Report card (term score sheet)</label>
           <label className="flex items-center gap-2"><input type="checkbox" checked={sendTo.notify} onChange={e => setSendTo({ ...sendTo, notify: e.target.checked })} /> Send a message{sendTo.parents ? " to students and parents" : " to students"}</label>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <button className="btn btn-primary" disabled={sending} onClick={release}>{sending ? "Sending…" : exam.results_released ? "Send results again" : "Send results"}</button>
-          {exam.results_released && <span className="text-xs text-slate-500">Students can see their results{exam.results_to_parents ? "; so can parents" : ""}.{exam.results_sent_at ? ` Last sent with a message ${fmtDate(exam.results_sent_at)}.` : ""}</span>}
+          {exam.results_released && <span className="text-xs text-slate-500">Students and their parents can see the results.{exam.results_sent_at ? ` Last sent with a message ${fmtDate(exam.results_sent_at)}.` : ""}</span>}
         </div>
       </section>
       <div className="mb-4 flex flex-wrap gap-2">

@@ -51,10 +51,9 @@ export async function guardianOverview(svc: any, tenantId: string, guardianId: s
     ids.length && classIds.length ? svc.from("class_story_posts").select("id,class_group_id,body,photos,created_at,users:author_id(full_name)").eq("tenant_id", tenantId).in("class_group_id", classIds).order("created_at", { ascending: false }).limit(12) : none,
     familyExtras(svc, tenantId, guardianId, ids, classIds),
     familyGlance(svc, tenantId, timezone, students.map((l: any) => ({ id: l.students.id, class_group_id: l.students.class_group_id }))).catch(() => ({} as Record<string, any>)),
-    // Exam scores the teacher sent to parents (results sent with "Parents" ticked). Empty until the
-    // exam columns exist (the query fails quietly).
-    userIds.length ? svc.from("exam_attempts").select("exam_id,student_user_id,total_score,max_score,submitted_at,exams!inner(title,results_released,results_to_parents,subjects(name))")
-      .eq("tenant_id", tenantId).in("student_user_id", userIds).eq("status", "graded").eq("exams.results_released", true).eq("exams.results_to_parents", true)
+    // Every exam the child took whose results the school has released (as on the child's analysis page).
+    userIds.length ? svc.from("exam_attempts").select("exam_id,student_user_id,total_score,max_score,submitted_at,exams!inner(title,results_released,subjects(name))")
+      .eq("tenant_id", tenantId).in("student_user_id", userIds).eq("status", "graded").eq("exams.results_released", true)
       .order("submitted_at", { ascending: false }).limit(100) : none
   ]);
   const signed = await signPaths(svc, "class-story", (posts ?? []).flatMap((p: any) => p.photos ?? []), 3600);
