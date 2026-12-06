@@ -16,7 +16,8 @@ afterEach(() => { vi.useRealTimers(); Object.assign(LIMITS, { maxEntries: 3000, 
 describe("one database read for a rush of identical requests", () => {
   it("500 requests at once: the database is read once and all get the same answer", async () => {
     let reads = 0;
-    const load = async () => { reads++; await later(); return { timetable: ["Maths", "English"] }; };
+    // A read that takes a little while, as a real one does, so the rush arrives while it is still going.
+    const load = async () => { reads++; await new Promise(r => setTimeout(r, 25)); return { timetable: ["Maths", "English"] }; };
     const answers = await Promise.all(Array.from({ length: 500 }, () => schoolCached({ tenant: A, audience: "staff", key: "tt", tables: ["timetable_entries"] }, load)));
     expect(reads).toBe(1);
     expect(new Set(answers).size).toBe(1);

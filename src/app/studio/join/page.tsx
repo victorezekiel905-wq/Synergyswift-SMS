@@ -48,9 +48,17 @@ export default function StudioJoin() {
 
   useEffect(() => { document.title = "Join as a camera · Synergy Swift Studio"; }, []);
 
-  /** Starts (or switches) the phone's camera and shows it. */
-  const openCamera = useCallback(async (f: Facing, q: Quality) => {
+  // The camera starts only when asked (Turn on camera, or Join): opening the page asks nothing.
+  const [camOn, setCamOn] = useState(false);
+  const camKey = useRef("");
+
+  /** Starts (or switches) the phone's camera and shows it. True when it is on. */
+  const openCamera = useCallback(async (f: Facing, q: Quality): Promise<boolean> => {
     setErr(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setErr(!window.isSecureContext ? "The camera only works on a secure (https) link." : "This browser cannot use the camera. Try Chrome or Safari on the phone.");
+      return false;
+    }
     try {
       const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: f === "back" ? { ideal: "environment" } : "user", width: { ideal: SIZE[q].width }, height: { ideal: SIZE[q].height }, frameRate: { ideal: SIZE[q].frameRate } } });
       const old = stream.current;
@@ -60,13 +68,24 @@ export default function StudioJoin() {
       const sender = pc.current?.getSenders().find(x => x.track?.kind === "video");
       if (sender) await sender.replaceTrack(track);
       old?.getTracks().forEach(t => t.stop());
+      camKey.current = `${f}|${q}`;
+      return true;
     } catch (e) {
-      setErr((e as Error).name === "NotAllowedError" ? "The camera is blocked. Allow the camera for this site in the browser settings, then try again."
+      const n = (e as Error).name;
+      setErr(n === "NotAllowedError" ? "The camera is blocked. Allow the camera for this site in the browser settings, then try again."
+        : n === "NotFoundError" || n === "OverconstrainedError" ? "No camera was found on this device. Open this page on a phone."
         : !window.isSecureContext ? "The camera only works on a secure (https) link." : "Could not open the camera on this phone.");
+      return false;
     }
   }, []);
 
-  useEffect(() => { void openCamera(facing, quality); }, [facing, quality, openCamera]);
+  // Switching camera or quality once it is on.
+  useEffect(() => {
+    if (camOn && camKey.current !== `${facing}|${quality}`) void openCamera(facing, quality);
+  }, [camOn, facing, quality, openCamera]);
+  async function turnOn() { if (await openCamera(facing, quality)) setCamOn(true); }
+  const turnOnRef = useRef(turnOn);
+  turnOnRef.current = turnOn;
 
   // Keep the screen on while it is a camera.
   useEffect(() => {
@@ -83,6 +102,8 @@ export default function StudioJoin() {
 
   /** Sends the picture to the operator (a fresh connection each time). */
   const connect = useCallback(async () => {
+    // The camera may still be starting (just after a reload): wait for it so the picture is sent.
+    if (!stream.current) await openCamera(settings.current.facing, settings.current.quality);
     pc.current?.close();
     const p = new RTCPeerConnection(ICE);
     pc.current = p;
@@ -104,7 +125,7 @@ export default function StudioJoin() {
       prm.encodings[0]!.maxBitrate = max;
       await sender.setParameters(prm).catch(() => undefined);
     }
-  }, []);
+  }, [openCamera]);
 
   const handle = useCallback(async (s: Sig) => {
     const p = pc.current;
@@ -151,7 +172,8 @@ export default function StudioJoin() {
   useEffect(() => {
     try {
       const kept = JSON.parse(sessionStorage.getItem(KEY) || "null");
-      if (kept?.token) { token.current = kept.token; setName(kept.name ?? ""); setTitle(kept.title ?? ""); setStatus("waiting"); }
+      // Back in a session after a reload: the camera goes straight back on.
+      if (kept?.token) { token.current = kept.token; setName(kept.name ?? ""); setTitle(kept.title ?? ""); setStatus("waiting"); void turnOnRef.current(); }
     } catch { /* nothing kept */ }
     const q = new URLSearchParams(location.search).get("code");
     if (q) setCode(q.toUpperCase());
@@ -161,6 +183,8 @@ export default function StudioJoin() {
   async function join(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true); setErr(null);
+    // The camera first: there is no point joining without a picture.
+    if (!camOn) { const ok = await openCamera(facing, quality); if (!ok) { setBusy(false); return; } setCamOn(true); }
     const r = await call({ action: "join", code, name, device: navigator.userAgent.slice(0, 200) }).catch(() => null);
     setBusy(false);
     if (!r) { setErr("Could not reach the server. Check the internet connection."); return; }
@@ -195,6 +219,12 @@ export default function StudioJoin() {
         <div className="relative overflow-hidden rounded-xl bg-black ring-1 ring-white/10">
           <video ref={video} autoPlay playsInline muted className={`aspect-video w-full object-cover ${facing === "front" ? "-scale-x-100" : ""}`} />
           {live ? <div className="absolute left-2 top-2 rounded bg-rose-600 px-2 py-0.5 text-xs font-bold">ON AIR</div> : null}
+          {!camOn ? (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center">
+              <button type="button" onClick={() => void turnOn()} className="rounded-lg bg-white/15 px-4 py-2.5 text-sm font-semibold hover:bg-white/25">Turn on camera</button>
+              <p className="text-xs text-slate-400">Or just join: the camera turns on then. The phone asks first.</p>
+            </div>
+          ) : null}
         </div>
 
         <div className="grid grid-cols-2 gap-2">
