@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { splitLyrics, songSlides, joinLyrics } from "../src/lib/studio/lyrics";
 import { suggest, buildQuoteIndex, quoteSuggestion, songSuggestion, toSrt } from "../src/lib/studio/listen";
-import { ItemSchema, ProgramSchema, EMPTY_PROGRAM, videoEmbed, ShowSchema, stepTarget } from "../src/lib/studio/show";
+import { ItemSchema, ProgramSchema, EMPTY_PROGRAM, videoEmbed, ShowSchema, stepTarget, setPanels, showSlide, clearPanel } from "../src/lib/studio/show";
 import { newCameraCode, isCameraCodeShape, hashCameraCode, newCameraToken, isTokenShape, hashCameraToken, cameraState, SignalSchema, CommandSchema } from "../src/lib/studio/live-server";
 import type { Translation } from "../src/lib/studio/bible";
 
@@ -63,6 +63,48 @@ describe("presentations", () => {
   it("embeds YouTube without tracking cookies", () => {
     expect(videoEmbed("https://youtu.be/dQw4w9WgXcQ")).toEqual({ kind: "youtube", src: "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1&rel=0&modestbranding=1" });
     expect(videoEmbed("https://cdn.example.com/a.mp4").kind).toBe("file");
+  });
+});
+
+describe("split screen", () => {
+  const verse = { kind: "bible" as const, title: "John 3:16", body: "For God so loved the world…" };
+  const pic = { kind: "image" as const, url: "https://example.com/a.jpg" };
+  const cam = { kind: "camera" as const, cameraId: "11111111-1111-4111-8111-111111111111", title: "Stage left" };
+
+  it("splits in two with what was showing on the left, and the next slide goes right", () => {
+    const p = setPanels({ ...EMPTY_PROGRAM, slide: verse }, 2);
+    expect(p.split).toEqual({ panels: [verse, null], active: 1 });
+    const q = showSlide(p, pic);
+    expect(q.split!.panels).toEqual([verse, pic]);
+    expect(q.slide).toEqual(verse); // the whole-screen slide is untouched while split
+  });
+
+  it("three panels take anything, in the panel chosen", () => {
+    let p = setPanels(EMPTY_PROGRAM, 3);
+    expect(p.split).toEqual({ panels: [null, null, null], active: 0 });
+    p = showSlide(p, verse);
+    p = showSlide({ ...p, split: { ...p.split!, active: 2 } }, cam);
+    p = showSlide({ ...p, split: { ...p.split!, active: 1 } }, pic);
+    expect(p.split!.panels).toEqual([verse, pic, cam]);
+    expect(clearPanel(p, 1).split!.panels).toEqual([verse, null, cam]);
+  });
+
+  it("back to the whole screen keeps the chosen panel's slide on screen", () => {
+    const p = { ...EMPTY_PROGRAM, split: { panels: [verse, pic], active: 1 } };
+    const q = setPanels(p, 1);
+    expect(q.split).toBeNull();
+    expect(q.slide).toEqual(pic);
+    expect(setPanels({ ...p, split: { panels: [verse, null], active: 1 } }, 1).slide).toEqual(verse);
+  });
+
+  it("3 to 2 keeps the first two panels; the saved state checks the panels", () => {
+    const p = setPanels({ ...EMPTY_PROGRAM, split: { panels: [verse, pic, cam], active: 2 } }, 2);
+    expect(p.split).toEqual({ panels: [verse, pic], active: 1 });
+    expect(ProgramSchema.safeParse({ ...EMPTY_PROGRAM, split: { panels: [verse, cam, pic], active: 2 } }).success).toBe(true);
+    expect(ProgramSchema.safeParse({ ...EMPTY_PROGRAM, split: { panels: [verse, pic], active: 2 } }).success).toBe(false);
+    expect(ProgramSchema.safeParse({ ...EMPTY_PROGRAM, split: { panels: [verse, pic, cam, pic], active: 0 } }).success).toBe(false);
+    const { split: _ignored, ...older } = EMPTY_PROGRAM; // a state saved before split screens existed
+    expect(ProgramSchema.safeParse(older).success).toBe(true);
   });
 });
 

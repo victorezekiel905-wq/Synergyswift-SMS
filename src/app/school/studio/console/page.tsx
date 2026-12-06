@@ -15,7 +15,7 @@ import { useListen, speechSupported } from "@/components/studio/useListen";
 import { BOOKS, TRANSLATIONS, loadTranslation, parseRef, passage, passageSlides, search, formatRef, type Translation, type TranslationCode, type Ref } from "@/lib/studio/bible";
 import { songSlides, type Section } from "@/lib/studio/lyrics";
 import { suggest, buildQuoteIndex, toSrt, toText, type QuoteIndex, type Suggestion } from "@/lib/studio/listen";
-import { EMPTY_PROGRAM, DEFAULT_THEME, SHOW_KINDS, channelName, newItemId, stepTarget, type Item, type Program, type Slide, type Theme, type OutputMessage } from "@/lib/studio/show";
+import { EMPTY_PROGRAM, DEFAULT_THEME, SHOW_KINDS, channelName, newItemId, stepTarget, setPanels, showSlide, clearPanel, PANEL_NAMES, type Item, type Program, type Slide, type Theme, type OutputMessage } from "@/lib/studio/show";
 
 type Song = { id: string; title: string; author: string | null; copyright: string | null; licence_no: string | null; lyrics: string; sections: Section[] };
 type Show = { id: string | null; title: string; kind: string; service_date: string | null; items: Item[]; theme: Theme };
@@ -129,7 +129,8 @@ function Console() {
 
   const take = useCallback((s: Slide | null, i?: number) => {
     if (!s) return;
-    put(p => ({ ...p, slide: s, black: false, clear: false }));
+    // On the whole screen, or into the chosen panel of a split screen.
+    put(p => showSlide(p, s));
     if (i !== undefined) setPos(i);
   }, [put]);
   // Next and Prev run through the slides, then on into the next (or previous) item of the order.
@@ -261,13 +262,42 @@ function Console() {
             <div>
               <div className="mb-1 flex items-center justify-between text-xs"><span className="font-semibold uppercase tracking-wider text-slate-400">Preview</span>
                 <button className={`${btn} bg-emerald-500 text-black hover:bg-emerald-400`} disabled={!preview} onClick={() => take(preview, current?.slides.indexOf(preview!) ?? undefined)}>Take live ⏎</button></div>
-              <div className="overflow-hidden rounded-md ring-1 ring-white/15"><Stage program={{ ...program, slide: preview, black: false, clear: false }} streams={cams.streams} school={school} monitor /></div>
+              {/* What the screen will look like once the preview is taken (into its panel, on a split screen). */}
+              <div className="overflow-hidden rounded-md ring-1 ring-white/15"><Stage program={preview ? showSlide(program, preview) : { ...program, slide: null, black: false, clear: false }} streams={cams.streams} school={school} monitor /></div>
             </div>
             <div>
               <div className="mb-1 flex items-center justify-between text-xs"><span className="font-semibold uppercase tracking-wider text-rose-300">● Live</span>
                 <span className="flex gap-1"><button className={dark} onClick={() => step(-1)}>◀ Prev</button><button className={dark} onClick={() => step(1)}>Next ▶</button></span></div>
-              <div className="overflow-hidden rounded-md ring-2 ring-rose-500/70"><Stage program={program} streams={cams.streams} school={school} monitor /></div>
+              <div className="relative overflow-hidden rounded-md ring-2 ring-rose-500/70">
+                <Stage program={program} streams={cams.streams} school={school} monitor />
+                {/* Split screen: click a panel to send the next slide there. */}
+                {program.split ? <div className="absolute inset-0 flex">{program.split.panels.map((_, i) => (
+                  <button key={i} type="button" className="h-full flex-1" aria-label={`Send the next slide to the ${PANEL_NAMES[program.split!.panels.length]?.[i]?.toLowerCase() ?? i + 1} panel`}
+                    onClick={() => put(p => (p.split ? { ...p, split: { ...p.split, active: i } } : p))} />
+                ))}</div> : null}
+              </div>
             </div>
+          </div>
+          {/* Split screen: the screen in 2 or 3 panels, each showing anything. */}
+          <div className="flex flex-wrap items-center gap-1 border-t border-white/10 px-3 py-2 text-xs">
+            <span className="mr-1 font-semibold uppercase tracking-wider text-slate-400">Screen</span>
+            {([1, 2, 3] as const).map(n => {
+              const on = (program.split?.panels.length ?? 1) === n;
+              return <button key={n} className={`${btn} ${on ? "bg-white text-slate-900" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={() => put(p => setPanels(p, n))}>{n === 1 ? "Whole screen" : `Split in ${n}`}</button>;
+            })}
+            {program.split ? <>
+              <span className="mx-2 h-4 w-px bg-white/15" />
+              <span className="text-slate-400">Send to:</span>
+              {program.split.panels.map((s, i) => (
+                <span key={i} className="inline-flex items-center">
+                  <button className={`${btn} rounded-r-none ${program.split!.active === i ? "bg-emerald-400 text-black" : "bg-white/10 text-white hover:bg-white/20"}`}
+                    onClick={() => put(p => (p.split ? { ...p, split: { ...p.split, active: i } } : p))}>{PANEL_NAMES[program.split!.panels.length]?.[i]}</button>
+                  <button className={`${btn} rounded-l-none bg-white/5 px-1.5 text-slate-300 hover:bg-white/20`} disabled={!s} title="Empty this panel" aria-label={`Empty the ${PANEL_NAMES[program.split!.panels.length]?.[i]?.toLowerCase()} panel`}
+                    onClick={() => put(p => clearPanel(p, i))}>✕</button>
+                </span>
+              ))}
+              <span className="ml-1 text-slate-500">Pick a panel (or click it on the Live screen), then show anything: a verse, song, slide, picture, video or camera.</span>
+            </> : null}
           </div>
           <div className="flex items-center justify-between border-t border-white/10 px-3 py-2 text-xs">
             <span className="font-semibold text-slate-300">{current ? current.label : "Choose an item from the order, or a Bible passage or song on the right"}</span>
@@ -430,7 +460,7 @@ function CamerasPanel({ cams, liveId, code, qr, onStart, onNewCode, onEnd, onPre
       </div>
 
       <div className="flex flex-wrap items-center gap-1 text-xs">
-        <span className="text-slate-400">Camera with slides:</span>
+        <span className="text-slate-400">{program.split ? "Split screen is on: show a camera in a panel instead. Camera with slides:" : "Camera with slides:"}</span>
         {(["full", "pip", "split", "lower"] as const).map(l => <button key={l} className={`${btn} ${program.layout === l ? "bg-white text-slate-900" : "bg-white/10 text-white"}`} onClick={() => put(p => ({ ...p, layout: l }))}>{{ full: "Behind", pip: "Corner", split: "Side by side", lower: "Words below" }[l]}</button>)}
         {program.camera ? <button className={`${btn} bg-rose-700 text-white`} onClick={() => put(p => ({ ...p, camera: null }))}>Camera off</button> : null}
       </div>
@@ -448,8 +478,8 @@ function CamerasPanel({ cams, liveId, code, qr, onStart, onNewCode, onEnd, onPre
             {c.status === "waiting" ? <><button className={`${btn} bg-emerald-500 text-black`} onClick={() => cams.approve(c.id)}>Let in</button><button className={dark} onClick={() => cams.refuse(c.id)}>Refuse</button></> : (
               <>
                 <button className={dark} onClick={() => onPreview(c)}>Preview</button>
-                <button className={`${btn} bg-rose-600 text-white`} onClick={() => onTake(c)}>Full screen live</button>
-                <button className={`${btn} ${program.camera === c.id ? "bg-white text-slate-900" : "bg-white/10 text-white"}`} onClick={() => put(p => ({ ...p, camera: p.camera === c.id ? null : c.id }))}>With slides</button>
+                <button className={`${btn} bg-rose-600 text-white`} onClick={() => onTake(c)}>{program.split ? `Show in ${PANEL_NAMES[program.split.panels.length]?.[program.split.active]?.toLowerCase() ?? "the"} panel` : "Full screen live"}</button>
+                {!program.split ? <button className={`${btn} ${program.camera === c.id ? "bg-white text-slate-900" : "bg-white/10 text-white"}`} onClick={() => put(p => ({ ...p, camera: p.camera === c.id ? null : c.id }))}>With slides</button> : null}
                 <button className={dark} onClick={() => cams.command(c.id, { facing: c.facing === "back" ? "front" : "back" })}>Flip</button>
                 <select value={c.quality} onChange={e => cams.command(c.id, { quality: e.target.value })} className="rounded bg-white/10 px-1 text-xs" aria-label="Quality">
                   <option value="low">Low</option><option value="medium">720p</option><option value="high">1080p</option></select>

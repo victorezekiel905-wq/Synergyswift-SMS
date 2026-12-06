@@ -61,6 +61,12 @@ export type Slide =
 
 export type LowerThird = { name: string; role?: string };
 
+/**
+ * Split screen: the screen in 2 or 3 panels side by side, each showing anything (a verse, song
+ * words, a slide, a picture, a video or a camera). `active` is the panel the next slide goes to.
+ */
+export type Split = { panels: (Slide | null)[]; active: number };
+
 /** Everything the output window shows. */
 export type Program = {
   slide: Slide | null;
@@ -75,12 +81,14 @@ export type Program = {
   layout: "full" | "pip" | "split" | "lower";
   /** Scrolling message along the bottom. */
   ticker: string | null;
+  /** Split screen, or null for one thing on the whole screen. */
+  split?: Split | null;
   theme: Theme;
   /** Increases on every change, so a late message never replaces a newer one. */
   rev: number;
 };
 
-export const EMPTY_PROGRAM: Program = { slide: null, black: false, clear: false, logo: false, lowerThird: null, camera: null, layout: "full", ticker: null, theme: {}, rev: 0 };
+export const EMPTY_PROGRAM: Program = { slide: null, black: false, clear: false, logo: false, lowerThird: null, camera: null, layout: "full", ticker: null, split: null, theme: {}, rev: 0 };
 
 const SlideSchema: z.ZodType<Slide> = z.union([
   z.object({ kind: z.literal("text"), title: text(160).optional(), body: text(4000), small: text(300).optional() }),
@@ -96,8 +104,38 @@ export const ProgramSchema = z.object({
   slide: SlideSchema.nullable(), black: z.boolean(), clear: z.boolean(), logo: z.boolean(),
   lowerThird: z.object({ name: text(80), role: text(120).optional() }).nullable(),
   camera: z.string().uuid().nullable(), layout: z.enum(["full", "pip", "split", "lower"]),
-  ticker: text(300).nullable(), theme: ThemeSchema, rev: z.number().int().min(0)
+  ticker: text(300).nullable(), theme: ThemeSchema, rev: z.number().int().min(0),
+  split: z.object({ panels: z.array(SlideSchema.nullable()).min(2).max(3), active: z.number().int().min(0).max(2) })
+    .refine(s => s.active < s.panels.length, "active panel out of range").nullish()
 });
+
+/** Changes the number of panels: 1 is the whole screen. What is showing stays on screen. */
+export function setPanels(p: Program, count: 1 | 2 | 3): Program {
+  if (count === 1) {
+    const s = p.split;
+    return { ...p, split: null, slide: s ? (s.panels[s.active] ?? s.panels.find(Boolean) ?? p.slide) : p.slide };
+  }
+  const old = p.split?.panels ?? [p.slide];
+  const panels = Array.from({ length: count }, (_, i) => old[i] ?? null);
+  // The next slide goes to the first empty panel (or the last one when all are full).
+  const empty = panels.findIndex(x => !x);
+  return { ...p, split: { panels, active: empty < 0 ? count - 1 : empty } };
+}
+
+/** Puts a slide on screen: into the chosen panel when the screen is split, else on the whole screen. */
+export function showSlide(p: Program, slide: Slide): Program {
+  if (!p.split) return { ...p, slide, black: false, clear: false };
+  const panels = p.split.panels.map((x, i) => (i === p.split!.active ? slide : x));
+  return { ...p, split: { ...p.split, panels }, black: false, clear: false };
+}
+
+/** Empties one panel of the split screen. */
+export function clearPanel(p: Program, i: number): Program {
+  if (!p.split) return p;
+  return { ...p, split: { ...p.split, panels: p.split.panels.map((x, j) => (j === i ? null : x)) } };
+}
+
+export const PANEL_NAMES: Record<number, string[]> = { 2: ["Left", "Right"], 3: ["Left", "Middle", "Right"] };
 
 /** Messages from the console to the output window (BroadcastChannel and postMessage). */
 export type OutputMessage =

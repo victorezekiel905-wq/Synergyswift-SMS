@@ -6,7 +6,7 @@
  * so what the operator sees is what the hall sees. Sizes follow the box (16:9), not the screen.
  */
 import { useEffect, useRef } from "react";
-import { DEFAULT_THEME, videoEmbed, type Program, type Slide } from "@/lib/studio/show";
+import { DEFAULT_THEME, PANEL_NAMES, videoEmbed, type Program, type Slide } from "@/lib/studio/show";
 
 export type Streams = Map<string, MediaStream>;
 
@@ -26,7 +26,8 @@ export function CamVideo({ stream, muted = true, className = "" }: { stream: Med
 /** Font size that keeps long passages on one screen. */
 const fit = (chars: number, base: number) => base * Math.max(0.42, Math.min(1, Math.sqrt(260 / Math.max(chars, 1))));
 
-function SlideBody({ slide, streams, monitor, videoKey }: { slide: Slide; streams: Streams; monitor?: boolean; videoKey?: number }) {
+/** `k` enlarges the words in a narrow, tall split-screen panel (sizes follow the box's width). */
+function SlideBody({ slide, streams, monitor, videoKey, k = 1 }: { slide: Slide; streams: Streams; monitor?: boolean; videoKey?: number; k?: number }) {
   if (slide.kind === "image") return <img src={slide.url} alt={slide.title ?? ""} className="absolute inset-0 h-full w-full object-contain" />;
   if (slide.kind === "camera") return <div className="absolute inset-0"><CamVideo stream={streams.get(slide.cameraId)} /></div>;
   if (slide.kind === "video") {
@@ -40,17 +41,17 @@ function SlideBody({ slide, streams, monitor, videoKey }: { slide: Slide; stream
     const chars = slide.lines.join(" ").length;
     return (
       <div className="flex h-full flex-col justify-center px-[6cqw]">
-        {slide.lines.map((l, i) => <p key={i} className="font-semibold leading-tight" style={{ fontSize: `${fit(chars, 4.6)}cqw` }}>{l}</p>)}
+        {slide.lines.map((l, i) => <p key={i} className="font-semibold leading-tight" style={{ fontSize: `${fit(chars, 4.6) * k}cqw` }}>{l}</p>)}
       </div>
     );
   }
   const body = slide.body;
   return (
     <div className="flex h-full flex-col justify-center gap-[2cqw] px-[6cqw]">
-      {slide.kind === "text" && slide.title ? <h2 className="font-bold leading-tight" style={{ fontSize: `${body ? 4.4 : 6.5}cqw`, color: "var(--accent)" }}>{slide.title}</h2> : null}
-      {body ? <p className="whitespace-pre-line font-medium leading-snug" style={{ fontSize: `${fit(body.length, slide.kind === "bible" ? 4.4 : 4.8)}cqw` }}>{body}</p> : null}
-      {slide.kind === "bible" ? <p className="font-semibold" style={{ fontSize: "2.6cqw", color: "var(--accent)" }}>{slide.title}</p> : null}
-      {slide.kind === "text" && slide.small ? <p className="opacity-75" style={{ fontSize: "2.2cqw" }}>{slide.small}</p> : null}
+      {slide.kind === "text" && slide.title ? <h2 className="font-bold leading-tight" style={{ fontSize: `${(body ? 4.4 : 6.5) * k}cqw`, color: "var(--accent)" }}>{slide.title}</h2> : null}
+      {body ? <p className="whitespace-pre-line font-medium leading-snug" style={{ fontSize: `${fit(body.length, slide.kind === "bible" ? 4.4 : 4.8) * k}cqw` }}>{body}</p> : null}
+      {slide.kind === "bible" ? <p className="font-semibold" style={{ fontSize: `${2.6 * k}cqw`, color: "var(--accent)" }}>{slide.title}</p> : null}
+      {slide.kind === "text" && slide.small ? <p className="opacity-75" style={{ fontSize: `${2.2 * k}cqw` }}>{slide.small}</p> : null}
     </div>
   );
 }
@@ -59,9 +60,11 @@ export function Stage({ program, streams, school, monitor = false, videoKey, cla
   program: Program; streams: Streams; school?: { name: string; logo: string | null } | null; monitor?: boolean; videoKey?: number; className?: string;
 }) {
   const t = { ...DEFAULT_THEME, ...program.theme };
-  const slide = program.slide;
+  const split = program.split && program.split.panels.length >= 2 ? program.split : null;
+  // A split screen shows its panels instead of the one slide (cameras go into panels too).
+  const slide = split ? null : program.slide;
   const cam = program.camera ? streams.get(program.camera) : undefined;
-  const hasCam = Boolean(program.camera) && !(slide?.kind === "camera");
+  const hasCam = !split && Boolean(program.camera) && !(slide?.kind === "camera");
   const layout = hasCam ? program.layout : "full";
   const showSlide = Boolean(slide) && !program.clear;
   const style = {
@@ -92,6 +95,22 @@ export function Stage({ program, streams, school, monitor = false, videoKey, cla
         )
       ) : null}
 
+      {split && !program.clear ? (
+        <div className="absolute inset-0 flex gap-[0.6cqw]">
+          {split.panels.map((s, i) => (
+            <div key={i} className={`relative h-full min-w-0 flex-1 overflow-hidden ${s && (s.kind === "image" || s.kind === "video" || s.kind === "camera") ? "bg-black" : ""}`} style={{ containerType: "size" }}>
+              {s ? <SlideBody slide={s} streams={streams} monitor={monitor} videoKey={videoKey} k={split.panels.length === 2 ? 1.5 : 1.9} /> : null}
+              {/* On the operator's monitors only: which panel the next slide goes to. */}
+              {monitor && split.panels.length > 1 ? (
+                <div className={`pointer-events-none absolute inset-0 ${i === split.active ? "ring-[0.5cqw] ring-inset ring-emerald-400" : "ring-1 ring-inset ring-white/20"}`}>
+                  <span className={`absolute left-[1.5cqw] top-[1.5cqw] rounded px-[1cqw] text-[4cqw] font-bold ${i === split.active ? "bg-emerald-400 text-black" : "bg-black/60 text-white/80"}`}>{PANEL_NAMES[split.panels.length]?.[i] ?? i + 1}</span>
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+
       {hasCam && layout === "pip" ? <div className="absolute bottom-[3cqw] right-[3cqw] aspect-video w-[30%] overflow-hidden rounded-[0.8cqw] shadow-2xl ring-2 ring-white/70"><CamVideo stream={cam} /></div> : null}
 
       {program.lowerThird ? (
@@ -108,7 +127,7 @@ export function Stage({ program, streams, school, monitor = false, videoKey, cla
       ) : null}
 
       {program.logo && school?.logo ? (
-        program.clear || !slide
+        program.clear || (!slide && !split)
           ? <div className="absolute inset-0 grid place-items-center"><img src={school.logo} alt={school.name} className="max-h-[45%] max-w-[45%] object-contain" /></div>
           : <img src={school.logo} alt="" className="absolute right-[2cqw] top-[2cqw] h-[8cqw] w-auto object-contain opacity-90" />
       ) : null}
