@@ -40,8 +40,8 @@ export async function POST(req: NextRequest) {
     return error ? jsonError(error.message) : NextResponse.json({ ok: true });
   }
   if (b.action === "import") {
-    const { data, error } = await ctx.sb.from("studio_songs").insert(b.songs.map(s => ({ ...row(s), tenant_id: tid, created_by: ctx.userId }))).select("id");
-    return error ? jsonError(error.message) : NextResponse.json({ added: data?.length ?? 0 }, { status: 201 });
+    const { data, error } = await ctx.sb.from("studio_songs").insert(b.songs.map(s => ({ ...row(s), tenant_id: tid, created_by: ctx.userId }))).select("id,title,sections");
+    return error ? jsonError(error.message) : NextResponse.json({ added: data?.length ?? 0, songs: data ?? [] }, { status: 201 });
   }
   if (b.id) {
     const { data, error } = await ctx.sb.from("studio_songs").update(row(b)).eq("tenant_id", tid).eq("id", b.id).select("id,sections").maybeSingle();

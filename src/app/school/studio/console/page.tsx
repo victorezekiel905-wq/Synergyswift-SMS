@@ -14,6 +14,8 @@ import { useCameras, bridge, type Camera } from "@/components/studio/useCameras"
 import { useListen, speechSupported } from "@/components/studio/useListen";
 import { BOOKS, TRANSLATIONS, loadTranslation, parseRef, passage, passageSlides, search, formatRef, type Translation, type TranslationCode, type Ref } from "@/lib/studio/bible";
 import { songSlides, type Section } from "@/lib/studio/lyrics";
+import { itemSlides } from "@/lib/studio/slides";
+import { HYMNS, sameTitle, type Hymn } from "@/lib/studio/hymns";
 import { suggest, buildQuoteIndex, toSrt, toText, type QuoteIndex, type Suggestion } from "@/lib/studio/listen";
 import { EMPTY_PROGRAM, DEFAULT_THEME, SHOW_KINDS, channelName, newItemId, stepTarget, setPanels, showSlide, clearPanel, PANEL_NAMES, type Item, type Program, type Slide, type Theme, type OutputMessage } from "@/lib/studio/show";
 
@@ -99,23 +101,8 @@ function Console() {
     setProgram(p => ({ ...EMPTY_PROGRAM, ...s, rev: Math.max(p.rev, s.rev ?? 0) + 1 }));
   }, [cams.live]);
 
-  const slidesOf = useCallback((it: Item): Slide[] => {
-    if (it.type === "text" || it.type === "announcement") {
-      const parts = (it.body || "").split(/\n\s*---+\s*\n/).map(s => s.trim());
-      return parts.length > 1 || parts[0] ? parts.map((body, i) => ({ kind: "text" as const, title: i === 0 ? it.title : undefined, body })) : [{ kind: "text", title: it.title, body: "" }];
-    }
-    if (it.type === "bible") {
-      const r = parseRef(it.ref);
-      if (!r || !bible || bible.code !== it.translation) return [];
-      return passageSlides(bible, r).map(s => ({ kind: "bible" as const, title: s.title, body: s.body }));
-    }
-    if (it.type === "song") {
-      const s = songs.find(x => x.id === it.songId);
-      return s ? songSlides(s.sections).map(sl => ({ kind: "song" as const, title: s.title, label: sl.label, lines: sl.lines })) : [];
-    }
-    if (it.type === "image" || it.type === "video") return [{ kind: it.type, url: it.url, title: it.title }];
-    return cams.cameras.filter(c => c.status === "approved").map(c => ({ kind: "camera" as const, cameraId: c.id, title: c.name }));
-  }, [bible, songs, cams.cameras]);
+  const slidesOf = useCallback((it: Item): Slide[] =>
+    itemSlides(it, { bible, songs, cameras: cams.cameras.filter(c => c.status === "approved").map(c => ({ id: c.id, name: c.name })) }), [bible, songs, cams.cameras]);
 
   const open = (it: Item) => {
     if (it.type === "bible" && it.translation !== tcode) setTcode(it.translation);
@@ -219,6 +206,7 @@ function Console() {
       {/* Top bar */}
       <header className="flex flex-wrap items-center gap-2 border-b border-white/10 px-3 py-2">
         <a href="/school/studio" className="text-xs text-slate-400 hover:text-white">← Studio</a>
+        {show.id ? <a href={`/school/studio/plan?show=${show.id}`} className="text-xs text-slate-400 hover:text-white" title="Edit the order and slides on the planning page">Plan</a> : null}
         <input value={show.title} onChange={e => edit(s => ({ ...s, title: e.target.value }))} className="min-w-0 flex-1 bg-transparent text-base font-semibold focus:outline-none" aria-label="Title" />
         <select value={show.kind} onChange={e => edit(s => ({ ...s, kind: e.target.value }))} className="rounded-md bg-white/10 px-2 py-1 text-xs" aria-label="Kind">
           {SHOW_KINDS.map(k => <option key={k.id} value={k.id}>{k.label}</option>)}
@@ -330,7 +318,12 @@ function Console() {
               onAdd={(label) => add({ id: newItemId(), type: "bible", title: label, ref: label, translation: tcode })} /> : null}
             {tab === "songs" ? <SongsPanel songs={songs} loading={songsApi.loading}
               onOpen={s => { setCurrent({ key: `song:${s.id}`, label: s.title, slides: songSlides(s.sections).map(sl => ({ kind: "song", title: s.title, label: sl.label, lines: sl.lines })) }); setPos(-1); }}
-              onAdd={s => add({ id: newItemId(), type: "song", title: s.title, songId: s.id })} /> : null}
+              onAdd={s => add({ id: newItemId(), type: "song", title: s.title, songId: s.id })}
+              onHymn={async h => {
+                const r = await fetch("/api/studio/songs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "import", songs: [{ title: h.title, author: h.author, copyright: "Public domain", lyrics: h.lyrics }] }) });
+                setMsg(r.ok ? `"${h.title}" is now in your songs.` : "Could not add the hymn.");
+                if (r.ok) songsApi.reload();
+              }} /> : null}
             {tab === "cameras" ? <CamerasPanel cams={cams} liveId={liveId} code={code} qr={qr} onStart={startLive} onNewCode={newCode} program={program} put={put}
               onPreview={c => setPreview({ kind: "camera", cameraId: c.id, title: c.name })} onTake={c => take({ kind: "camera", cameraId: c.id, title: c.name })}
               onEnd={async () => { await cams.act({ action: "end" }); setCode(null); const q = new URLSearchParams(params.toString()); q.delete("live"); router.replace(`/school/studio/console?${q}`); }} /> : null}
@@ -401,10 +394,13 @@ function BiblePanel({ bible, tcode, setTcode, error, onOpen, onAdd }: { bible: T
 
 /* ---------------------------------------------------------------- Songs */
 
-function SongsPanel({ songs, loading, onOpen, onAdd }: { songs: Song[]; loading: boolean; onOpen: (s: Song) => void; onAdd: (s: Song) => void }) {
+function SongsPanel({ songs, loading, onOpen, onAdd, onHymn }: { songs: Song[]; loading: boolean; onOpen: (s: Song) => void; onAdd: (s: Song) => void; onHymn: (h: Hymn) => Promise<void> }) {
   const [q, setQ] = useState("");
+  const [adding, setAdding] = useState<string | null>(null);
   const low = q.toLowerCase();
   const list = songs.filter(s => !low || s.title.toLowerCase().includes(low) || s.lyrics.toLowerCase().includes(low)).slice(0, 100);
+  // Hymns from the hymn book that are not in the school's songs yet.
+  const hymns = HYMNS.filter(h => !songs.some(s => sameTitle(s.title, h.title)) && (!low || h.title.toLowerCase().includes(low) || h.lyrics.toLowerCase().includes(low)));
   return (
     <div className="space-y-2">
       <input value={q} onChange={e => setQ(e.target.value)} placeholder="Find a song by title or words" className={field} aria-label="Find a song" />
@@ -415,6 +411,15 @@ function SongsPanel({ songs, loading, onOpen, onAdd }: { songs: Song[]; loading:
           <div className="flex gap-1 px-2 pb-1.5 pt-1"><button className={dark} onClick={() => onOpen(s)}>Open</button><button className={dark} onClick={() => onAdd(s)}>Add to order</button></div>
         </li>
       ))}</ul>
+      {!loading && hymns.length ? <>
+        <p className="pt-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Hymn book</p>
+        <ul className="space-y-1">{hymns.map(h => (
+          <li key={h.title} className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-white/5">
+            <span className="min-w-0 flex-1"><span className="block truncate font-medium">{h.title}</span><span className="block truncate text-xs text-slate-400">{h.author}</span></span>
+            <button className={dark} disabled={adding === h.title} onClick={async () => { setAdding(h.title); await onHymn(h); setAdding(null); }}>{adding === h.title ? "Adding…" : "Add"}</button>
+          </li>
+        ))}</ul>
+      </> : null}
       <a href="/school/studio?tab=songs" target="_blank" rel="noreferrer" className="block pt-2 text-xs text-brand-300 hover:text-white">Add or edit songs ↗</a>
     </div>
   );

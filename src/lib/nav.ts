@@ -120,6 +120,7 @@ export const NAV: NavGroup[] = [
   // A module of its own, bought separately: assemblies, worship and events on the projector.
   { id: "presentation", title: "Presentation", links: [
     { href: "/school/studio", label: "Presentations, songs & sessions", roles: NOT_TILL, module: "studio", hint: "Slides, Bible, songs and phone cameras on the projector" },
+    { href: "/school/studio/plan", label: "Plan a presentation", roles: NOT_TILL, module: "studio", hint: "Prepare the order, slides, readings, songs and hymns ahead" },
     { href: "/school/studio/console", label: "Operator console", roles: NOT_TILL, module: "studio", hint: "Run a presentation and send it to the projector" },
     { href: "/studio/join", label: "Join as a phone camera", roles: NOT_TILL, module: "studio", hint: "On a phone: enter the session code to send its camera to the console" }
   ] },
