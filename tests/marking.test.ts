@@ -263,13 +263,12 @@ describe("phone photos", () => {
 });
 
 describe("a module of its own", () => {
-  it("is sold separately, in no plan, with its own menu section", () => {
+  it("is sold separately, in no plan, and has no menu entry", () => {
     expect(MODULE_GROUPS.map(g => g.key)).toContain("marking");
     expect(modulesInGroups(["marking"])).toEqual(["marking"]);
     for (const p of DEFAULT_PLANS) expect(planModules(p.groups)).not.toContain("marking");
-    const sec = NAV.find(s => s.id === "marking");
-    expect(sec?.title).toBe("Marking");
-    expect(sec?.links.every(l => l.module === "marking")).toBe(true);
+    expect(NAV.find(s => s.id === "marking")).toBeUndefined();
+    expect(NAV.flatMap(s => s.links).some(l => l.href.startsWith("/school/marking"))).toBe(false);
   });
 });
 

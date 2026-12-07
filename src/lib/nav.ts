@@ -124,10 +124,6 @@ export const NAV: NavGroup[] = [
     { href: "/school/studio/console", label: "Operator console", roles: NOT_TILL, module: "studio", hint: "Run a presentation and send it to the projector" },
     { href: "/studio/join", label: "Join as a phone camera", roles: NOT_TILL, module: "studio", hint: "On a phone: enter the session code to send its camera to the console" }
   ] },
-  // A module of its own, bought separately: pen-and-paper scripts marked by AI against the marking guide.
-  { id: "marking", title: "Marking", links: [
-    { href: "/school/marking", label: "Mark paper scripts", roles: TEACH, module: "marking", hint: "Upload the marking guide, scan each script; scores and reasons for every question" }
-  ] },
   { id: "money", title: "Money", links: [
     { href: "/school/fees", label: "Fees & payments", roles: FINANCE, module: "fees" },
     { href: "/school/shop", label: "Tuck shop & wallets", roles: ["cashier", ...FINANCE], module: "wallet" },
