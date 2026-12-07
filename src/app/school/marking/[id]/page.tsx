@@ -216,6 +216,55 @@ async function shrink(f: File): Promise<File> {
   } catch { return f; }
 }
 
+/**
+ * A script's marks, question by question: objective as a row of answers (right or wrong, with the right answer
+ * for any wrong one), and each theory question with its score, why, and what the student should have written.
+ */
+function Breakdown({ items }: { items: ScriptItem[] }) {
+  const obj = items.filter(i => i.section === "objective");
+  const th = items.filter(i => i.section === "theory");
+  if (!items.length) return null;
+  const sum = (xs: ScriptItem[]) => xs.filter(i => !i.not_counted).reduce((s, i) => s + (Number(i.score) || 0), 0);
+  const of = (xs: ScriptItem[]) => xs.filter(i => !i.not_counted).reduce((s, i) => s + (Number(i.max) || 0), 0);
+  const wrong = obj.filter(i => !(Number(i.score) > 0));
+  return (
+    <div className="mt-2 space-y-3 text-sm">
+      {obj.length ? (
+        <div>
+          <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">Objective: {fmt(sum(obj))} / {fmt(of(obj))}</div>
+          <div className="mt-1 flex flex-wrap gap-1">
+            {obj.map(i => (
+              <span key={i.n} className={`rounded px-1.5 py-0.5 text-xs ${Number(i.score) > 0 ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}`}>
+                {i.n}. {i.student_answer || "—"} {Number(i.score) > 0 ? "✓" : "✗"}
+              </span>
+            ))}
+          </div>
+          {wrong.length ? (
+            <ul className="mt-1 space-y-0.5 text-xs text-slate-600">
+              {wrong.map(i => <li key={i.n}><b>{i.n}:</b> {i.why}{i.should_have && !i.why.includes(i.should_have.replace(/^Answer:\s*/, "")) ? ` ${i.should_have}` : ""}</li>)}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+      {th.length ? (
+        <div className="space-y-2">
+          <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">Theory: {fmt(sum(th))} / {fmt(of(th))}</div>
+          {th.map(i => (
+            <div key={i.n} className={`rounded border p-2 ${i.not_counted ? "border-slate-100 opacity-60" : "border-slate-200"}`}>
+              <div className="flex flex-wrap justify-between gap-2">
+                <b>Question {i.n}</b>
+                <span><b>{fmt(i.score)}</b> / {fmt(i.max)}{i.not_counted ? " · not counted (extra question)" : !i.found ? " · not answered" : ""}</span>
+              </div>
+              {i.why ? <div className="mt-1 text-slate-700"><span className="text-slate-500">Why: </span>{i.why}</div> : null}
+              {i.should_have && Number(i.score) < Number(i.max) ? <div className="mt-1 text-slate-600"><span className="text-slate-500">Should have written: </span>{i.should_have}</div> : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 type Job = { key: string; label: string; files: File[]; state: "queued" | "uploading" | "marking" | "done" | "failed"; scriptId?: string; error?: string; since?: number };
 
 /** How many scripts may be marking at once. */
@@ -386,7 +435,8 @@ function QuickScan({ batch, students, scripts, reload, openScript }: { batch: Ba
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {cam !== "on" ? <button className="btn btn-primary" disabled={cam === "starting"} onClick={() => void startCam()}>{cam === "starting" ? "Opening the camera…" : "📷 Open the scanner"}</button> : null}
-        <label className="btn btn-outline cursor-pointer">Choose photos / PDF
+        <label className="btn btn-outline cursor-pointer" title={multi ? "The pages of one student's script" : "Several scripts at once: each photo (or PDF) is one student's script"}>
+          {multi ? "Upload this student's pages" : "Upload scripts (several at once)"}
           <input type="file" multiple accept="image/*,application/pdf" className="sr-only" onChange={e => { addFiles(e.target.files); e.target.value = ""; }} />
         </label>
         {multi && pages.length && cam !== "on" ? <button className="btn btn-primary" onClick={finishStudent}>Mark this student ({pages.length} page{pages.length === 1 ? "" : "s"})</button> : null}
@@ -411,11 +461,12 @@ function QuickScan({ batch, students, scripts, reload, openScript }: { batch: Ba
                     : marked ? <>
                       <div className="text-sm"><b className="text-base">{fmt(s.score)}</b> / {fmt(s.max_score)} <span className="text-xs text-slate-500">({s.max_score ? Math.round((Number(s.score) / Number(s.max_score)) * 100) : 0}%)</span></div>
                       {s.result?.overall ? <div className="mt-1 text-sm text-slate-600">{s.result.overall}</div> : null}
+                      <Breakdown items={s.result?.items ?? []} />
                     </>
                     : <div className="text-sm text-rose-600">{job.error ?? s?.error ?? "Not marked."}</div>}
                 </div>
                 <div className="flex gap-1">
-                  {marked ? <button className="btn btn-outline btn-sm" onClick={() => openScript(s.id)}>Each question’s marks</button> : null}
+                  {marked ? <button className="btn btn-outline btn-sm" onClick={() => openScript(s.id)}>Correct a mark</button> : null}
                   {job.state === "failed" || slow ? <button className="btn btn-outline btn-sm" onClick={() => void again(job)}>Try again</button> : null}
                 </div>
               </div>
@@ -502,7 +553,12 @@ function ScriptsStep({ data, reload }: { data: Data; reload: () => void }) {
         : s.status === "failed" ? <Badge tone="red">Not marked</Badge>
         : s.status === "new" ? <Badge tone="slate">Waiting</Badge>
         : <span><b>{fmt(s.score)}</b> / {fmt(s.max_score)} <span className="text-xs text-slate-500">({s.max_score ? Math.round((Number(s.score) / Number(s.max_score)) * 100) : 0}%)</span> {s.status === "checked" ? <Badge tone="green">Checked</Badge> : <Badge tone="amber">To check</Badge>}</span>}
-        {s?.result?.overall && (s.status === "marked" || s.status === "checked") && !working[key] ? <div className="mt-1 max-w-xl text-xs text-slate-500">{s.result.overall}</div> : null}
+        {s?.result && (s.status === "marked" || s.status === "checked") && !working[key] ? (
+          <details className="mt-1 max-w-2xl">
+            <summary className="cursor-pointer text-xs text-brand-700">Question by question{s.result.overall ? `: ${s.result.overall}` : ""}</summary>
+            <Breakdown items={s.result.items ?? []} />
+          </details>
+        ) : null}
         {errs[key] || (s?.status === "failed" && s.error) ?<div className="mt-1 text-xs text-rose-600">{errs[key] ?? s?.error}</div> : null}
       </td>
       <td className="px-3 py-2 text-right whitespace-nowrap">
