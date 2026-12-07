@@ -216,122 +216,208 @@ async function shrink(f: File): Promise<File> {
   } catch { return f; }
 }
 
-type Job = { key: string; label: string; files: File[]; state: "waiting" | "marking" | "done" | "failed"; scriptId?: string; error?: string };
+type Job = { key: string; label: string; files: File[]; state: "queued" | "uploading" | "marking" | "done" | "failed"; scriptId?: string; error?: string; since?: number };
+
+/** How many scripts may be marking at once. */
+const AT_ONCE = 5;
 
 /**
- * Scanning without choosing students: photos from the phone camera (one after another) or several picked at
- * once, then marked together, three at a time. Each photo is one student's script, or all of them are the pages
- * of one script. The name written on each script names it (and links it to the class's student when clear).
+ * The scanner: the phone's camera stays open on the page; each press of Scan takes the page and sends it to be
+ * marked straight away (marking happens on the server while the next script is scanned), with up to five
+ * marking at once and any more waiting their turn. A script with several pages: scan its pages, then press
+ * "Mark this student". Photos or PDFs already on the phone can be added too. The name written on each script
+ * names it (and links it to the class's student when clear).
  */
 function QuickScan({ batch, students, scripts, reload, openScript }: { batch: Batch; students: Student[]; scripts: Script[]; reload: () => void; openScript: (id: string) => void }) {
-  const [tray, setTray] = useState<{ id: number; file: File; url: string }[]>([]);
-  const [oneStudent, setOneStudent] = useState(false);
   const [jobs, setJobs] = useState<Job[]>([]);
-  const [err, setErr] = useState<string | null>(null);
-  const counter = useRef(0);
-  const running = jobs.some(j => j.state === "waiting" || j.state === "marking");
+  const [pages, setPages] = useState<File[]>([]);            // pages of the script being scanned (several-page mode)
+  const [multi, setMulti] = useState(false);
+  const [cam, setCam] = useState<"off" | "starting" | "on" | "error">("off");
+  const [camErr, setCamErr] = useState<string | null>(null);
+  const [flash, setFlash] = useState(false);
+  const video = useRef<HTMLVideoElement>(null);
+  const stream = useRef<MediaStream | null>(null);
+  const wake = useRef<{ release: () => Promise<void> } | null>(null);
+  const started = useRef(new Set<string>());
+  const count = useRef(0);
 
-  function add(list: FileList | null) {
-    if (!list?.length) return;
-    setErr(null);
-    const room = 40 - tray.length;
-    if (list.length > room) setErr("Up to 40 photos at a time: mark these, then scan more.");
-    const more = Array.from(list).slice(0, Math.max(0, room)).map(f => ({ id: ++counter.current, file: f, url: f.type.startsWith("image/") ? URL.createObjectURL(f) : "" }));
-    setTray(t => [...t, ...more]);
-  }
-  function drop(id: number) {
-    setTray(t => { const x = t.find(y => y.id === id); if (x?.url) URL.revokeObjectURL(x.url); return t.filter(y => y.id !== id); });
-  }
   const patch = (key: string, p: Partial<Job>) => setJobs(js => js.map(j => (j.key === key ? { ...j, ...p } : j)));
 
-  async function run(job: Job) {
-    patch(job.key, { state: "marking" });
+  // ---- the camera
+  async function startCam() {
+    setCam("starting"); setCamErr(null);
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+      stream.current = s;
+      const track = s.getVideoTracks()[0];
+      // Keep the page in focus where the phone allows it.
+      try { await track?.applyConstraints({ advanced: [{ focusMode: "continuous" } as MediaTrackConstraintSet] }); } catch { /* not supported */ }
+      if (video.current) { video.current.srcObject = s; await video.current.play().catch(() => undefined); }
+      try { wake.current = await (navigator as any).wakeLock?.request("screen"); } catch { /* the screen may dim */ }
+      setCam("on");
+    } catch (e) {
+      setCam("error");
+      setCamErr((e as Error)?.name === "NotAllowedError"
+        ? "The camera was not allowed. Allow camera access for this site in the browser's settings, or use “Choose photos / PDF”."
+        : "The camera could not be opened on this device. Use “Choose photos / PDF” instead.");
+    }
+  }
+  function stopCam() {
+    stream.current?.getTracks().forEach(t => t.stop());
+    stream.current = null;
+    if (video.current) video.current.srcObject = null;
+    void wake.current?.release().catch(() => undefined);
+    wake.current = null;
+    setCam("off");
+  }
+  useEffect(() => () => { stream.current?.getTracks().forEach(t => t.stop()); void wake.current?.release().catch(() => undefined); }, []);
+
+  async function grab(): Promise<File | null> {
+    const v = video.current;
+    if (!v || !v.videoWidth) return null;
+    const c = document.createElement("canvas");
+    c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext("2d")!.drawImage(v, 0, 0, c.width, c.height);
+    const blob = await new Promise<Blob | null>(res => c.toBlob(res, "image/jpeg", 0.92));
+    return blob ? new File([blob], `scan-${Date.now()}.jpg`, { type: "image/jpeg" }) : null;
+  }
+
+  // ---- the queue
+  function queue(groups: File[][]) {
+    const time = new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    const fresh: Job[] = groups.filter(g => g.length).map(files => {
+      const n = ++count.current;
+      return { key: `${Date.now()}-${n}`, label: `Scan ${n} (${time})`, files, state: "queued" };
+    });
+    setJobs(js => [...js, ...fresh]);
+  }
+  async function scan() {
+    const f = await grab();
+    if (!f) return;
+    setFlash(true); setTimeout(() => setFlash(false), 150);
+    try { navigator.vibrate?.(40); } catch { /* no vibration */ }
+    if (multi) setPages(p => (p.length >= 16 ? p : [...p, f]));
+    else queue([[f]]);
+  }
+  function addFiles(list: FileList | null) {
+    if (!list?.length) return;
+    const files = Array.from(list).slice(0, 40);
+    if (multi) setPages(p => [...p, ...files].slice(0, 16));
+    else queue(files.map(f => [f]));
+  }
+  function finishStudent() { if (pages.length) { queue([pages]); setPages([]); } }
+
+  async function sendJob(job: Job) {
+    patch(job.key, { state: "uploading" });
     const fd = new FormData();
     fd.append("label", job.label);
+    fd.append("background", "1");
     for (const f of job.files) fd.append("file", await shrink(f));
     const r = await fetch(`/api/marking/${batch.id}/scripts`, { method: "POST", body: fd }).catch(() => null);
     const j: any = r ? await r.json().catch(() => null) : null;
-    if (r?.ok && j?.script?.id) patch(job.key, j.error ? { state: "failed", scriptId: j.script.id, error: `Not marked: ${j.error}` } : { state: "done", scriptId: j.script.id });
-    else if ((!r || r.status >= 500) && !j?.error) patch(job.key, { state: "failed", error: "The connection was cut. It may still be marking: look for it in the list below in a minute; if it is not there, scan it again." });
-    else patch(job.key, { state: "failed", error: j?.error ?? "Could not upload. Check the internet connection and try again." });
+    if (r?.ok && j?.script?.id) { patch(job.key, { state: "marking", scriptId: j.script.id, since: Date.now() }); reload(); }
+    else patch(job.key, { state: "failed", error: j?.error ?? "Could not upload: check the internet connection, then scan it again." });
+  }
+  // Up to five at once: a job starts when one before it finishes.
+  useEffect(() => {
+    const busy = jobs.filter(j => j.state === "uploading" || j.state === "marking").length;
+    const waiting = jobs.filter(j => j.state === "queued" && !started.current.has(j.key));
+    for (const j of waiting.slice(0, Math.max(0, AT_ONCE - busy))) { started.current.add(j.key); void sendJob(j); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobs]);
+  // The marked results come back through the batch: follow each job's script.
+  useEffect(() => {
+    setJobs(js => {
+      let changed = false;
+      const next = js.map(j => {
+        if (j.state !== "marking" || !j.scriptId) return j;
+        const s = scripts.find(x => x.id === j.scriptId);
+        if (s?.status === "marked" || s?.status === "checked") { changed = true; return { ...j, state: "done" as const }; }
+        if (s?.status === "failed") { changed = true; return { ...j, state: "failed" as const, error: s.error ?? "Not marked." }; }
+        return j;
+      });
+      return changed ? next : js;
+    });
+  }, [scripts]);
+  const marking = jobs.some(j => j.state === "marking");
+  useEffect(() => {
+    if (!marking) return;
+    const t = setInterval(reload, 4000);
+    return () => clearInterval(t);
+  }, [marking, reload]);
+
+  async function again(job: Job) {
+    if (!job.scriptId) { started.current.delete(job.key); patch(job.key, { state: "queued", error: undefined }); return; }
+    patch(job.key, { state: "marking", error: undefined, since: Date.now() });
+    const r = await fetch(`/api/marking/${batch.id}/scripts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "remark", script_id: job.scriptId, background: true }) }).catch(() => null);
+    const j: any = r ? await r.json().catch(() => null) : null;
+    if (!r?.ok) patch(job.key, { state: "failed", error: j?.error ?? "Could not reach the server. Try again." });
     reload();
   }
 
-  async function start() {
-    if (!tray.length) return;
-    if (oneStudent && tray.length > 16) { setErr("One script can have up to 16 pages."); return; }
-    setErr(null);
-    const time = new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-    const groups = oneStudent ? [tray.map(t => t.file)] : tray.map(t => [t.file]);
-    const base = jobs.length;
-    const fresh: Job[] = groups.map((files, i) => ({ key: `${Date.now()}-${i}`, label: `Scan ${base + i + 1} (${time})`, files, state: "waiting" }));
-    tray.forEach(t => { if (t.url) URL.revokeObjectURL(t.url); });
-    setTray([]);
-    setJobs(js => [...js, ...fresh]);
-    let next = 0;
-    const worker = async () => { while (next < fresh.length) await run(fresh[next++]); };
-    await Promise.all([worker(), worker(), worker()]);
-  }
-
-  const nameOf = (s: Script | undefined, job: Job) =>
-    s ? (students.find(st => st.id === s.student_id)?.name ?? s.student_name ?? job.label) : job.label;
+  const nameOf = (s: Script | undefined, job: Job) => (s ? (students.find(st => st.id === s.student_id)?.name ?? s.student_name ?? job.label) : job.label);
+  const inQueue = jobs.filter(j => j.state === "queued").length;
+  const active = jobs.filter(j => j.state === "uploading" || j.state === "marking").length;
 
   return (
     <div className="mt-4 rounded-xl border-2 border-dashed border-brand-200 bg-brand-50/40 p-4">
-      <h3 className="font-semibold">Scan scripts</h3>
-      <p className="mt-1 text-sm text-slate-600">Take a photo of each script with your phone (flat, in good light, the whole page in view), or pick several photos at once, then press <b>Mark</b>. Each one gets its score and a comment. The student&apos;s name is read from the paper.</p>
-      <div className="mt-3 flex flex-wrap gap-2">
-        <label className="btn btn-primary cursor-pointer">📷 Take photo
-          <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={e => { add(e.target.files); e.target.value = ""; }} />
-        </label>
-        <label className="btn btn-outline cursor-pointer">Choose photos / PDF
-          <input type="file" multiple accept="image/*,application/pdf" className="sr-only" onChange={e => { add(e.target.files); e.target.value = ""; }} />
-        </label>
-      </div>
-      <div className="mt-3 space-y-1 text-sm">
-        <label className="flex items-start gap-2"><input type="radio" className="mt-1" checked={!oneStudent} onChange={() => setOneStudent(false)} />
-          <span><b>Each photo is a different student&apos;s script</b> <span className="text-slate-500">(one page each; e.g. 5 photos = 5 students)</span></span></label>
-        <label className="flex items-start gap-2"><input type="radio" className="mt-1" checked={oneStudent} onChange={() => setOneStudent(true)} />
-          <span><b>These photos are the pages of one student&apos;s script</b> <span className="text-slate-500">(in order; then scan the next student)</span></span></label>
-      </div>
-      {tray.length ? (
-        <div className="mt-3">
-          <div className="flex flex-wrap gap-2">
-            {tray.map((t, i) => (
-              <div key={t.id} className="relative h-24 w-20 overflow-hidden rounded border border-slate-300 bg-white">
-                {t.url ? <img src={t.url} alt={`Photo ${i + 1}`} className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center p-1 text-center text-xs">{t.file.name}</div>}
-                <span className="absolute left-0 top-0 bg-black/60 px-1 text-xs text-white">{i + 1}</span>
-                <button className="absolute right-0 top-0 bg-white/90 px-1 text-xs text-rose-600" onClick={() => drop(t.id)} aria-label={`Remove photo ${i + 1}`}>✕</button>
-              </div>
-            ))}
-          </div>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <button className="btn btn-primary" onClick={() => void start()}>
-              {oneStudent ? `Mark as one script (${tray.length} page${tray.length === 1 ? "" : "s"})` : `Mark ${tray.length} script${tray.length === 1 ? "" : "s"}`}</button>
-            <button className="btn btn-ghost btn-sm" onClick={() => { tray.forEach(t => { if (t.url) URL.revokeObjectURL(t.url); }); setTray([]); }}>Clear</button>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">Scan scripts</h3>
+        <div className="flex gap-1 text-sm">
+          <button className={`btn btn-sm ${!multi ? "btn-primary" : "btn-outline"}`} onClick={() => { setMulti(false); finishStudent(); }}>One page per student</button>
+          <button className={`btn btn-sm ${multi ? "btn-primary" : "btn-outline"}`} onClick={() => setMulti(true)}>Several pages per student</button>
         </div>
-      ) : null}
-      {err ? <div className="mt-2"><Alert>{err}</Alert></div> : null}
+      </div>
+      <p className="mt-1 text-sm text-slate-600">
+        {multi ? "Scan each page of one student's script, then press “Mark this student” and go on to the next student."
+          : "Hold the phone over a script and press Scan: it starts marking at once and you can scan the next one. Up to 5 mark at the same time; more wait their turn."}
+        {" "}The student&apos;s name is read from the paper.
+      </p>
+
+      <div className={`relative mt-3 overflow-hidden rounded-lg bg-black ${cam === "on" ? "" : "hidden"}`}>
+        <video ref={video} playsInline muted autoPlay className="max-h-[60vh] w-full object-contain" />
+        <div className={`pointer-events-none absolute inset-0 bg-white transition-opacity duration-150 ${flash ? "opacity-70" : "opacity-0"}`} />
+        <div className="absolute inset-x-0 bottom-0 flex flex-wrap items-center justify-center gap-2 bg-gradient-to-t from-black/70 to-transparent p-3">
+          <button className="btn btn-primary min-w-32 text-lg" onClick={() => void scan()} disabled={multi && pages.length >= 16}>Scan{multi ? ` page ${pages.length + 1}` : ""}</button>
+          {multi && pages.length ? <button className="btn btn-outline bg-white" onClick={finishStudent}>Mark this student ({pages.length} page{pages.length === 1 ? "" : "s"})</button> : null}
+          <button className="btn btn-ghost btn-sm text-white" onClick={stopCam}>Close camera</button>
+        </div>
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {cam !== "on" ? <button className="btn btn-primary" disabled={cam === "starting"} onClick={() => void startCam()}>{cam === "starting" ? "Opening the camera…" : "📷 Open the scanner"}</button> : null}
+        <label className="btn btn-outline cursor-pointer">Choose photos / PDF
+          <input type="file" multiple accept="image/*,application/pdf" className="sr-only" onChange={e => { addFiles(e.target.files); e.target.value = ""; }} />
+        </label>
+        {multi && pages.length && cam !== "on" ? <button className="btn btn-primary" onClick={finishStudent}>Mark this student ({pages.length} page{pages.length === 1 ? "" : "s"})</button> : null}
+        {multi && pages.length ? <button className="btn btn-ghost btn-sm" onClick={() => setPages([])}>Discard these pages</button> : null}
+      </div>
+      {camErr ? <div className="mt-2"><Alert>{camErr}</Alert></div> : null}
+
       {jobs.length ? (
         <div className="mt-4 space-y-2">
-          <div className="text-sm font-medium text-slate-700">{running ? "Marking… you can keep scanning." : "Marked:"}</div>
+          <div className="text-sm font-medium text-slate-700">{active || inQueue ? `Marking ${active}${inQueue ? `, ${inQueue} waiting` : ""}. Keep scanning.` : "Marked:"}</div>
           {[...jobs].reverse().map(job => {
             const s = scripts.find(x => x.id === job.scriptId);
-            const marked = s && (s.status === "marked" || s.status === "checked");
+            const marked = job.state === "done" && s && (s.status === "marked" || s.status === "checked");
+            const slow = job.state === "marking" && job.since && Date.now() - job.since > 4 * 60_000;
             return (
               <div key={job.key} className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-slate-200 bg-white p-3">
                 <div className="min-w-0 flex-1">
-                  <div className="font-medium">{nameOf(s, job)}{s && !s.student_id && students.length ? <span className="ml-2 text-xs font-normal text-amber-700">not matched to a student yet</span> : null}</div>
-                  {job.state === "waiting" ? <div className="text-sm text-slate-500">Waiting…</div>
-                    : job.state === "marking" ? <div className="text-sm text-brand-700">Marking… (up to a minute)</div>
+                  <div className="font-medium">{nameOf(s, job)}{marked && !s.student_id && students.length ? <span className="ml-2 text-xs font-normal text-amber-700">not matched to a student yet</span> : null}</div>
+                  {job.state === "queued" ? <div className="text-sm text-slate-500">Waiting its turn…</div>
+                    : job.state === "uploading" ? <div className="text-sm text-brand-700">Sending…</div>
+                    : job.state === "marking" ? <div className="text-sm text-brand-700">{slow ? "Still marking (taking longer than usual)…" : "Marking…"}</div>
                     : marked ? <>
                       <div className="text-sm"><b className="text-base">{fmt(s.score)}</b> / {fmt(s.max_score)} <span className="text-xs text-slate-500">({s.max_score ? Math.round((Number(s.score) / Number(s.max_score)) * 100) : 0}%)</span></div>
                       {s.result?.overall ? <div className="mt-1 text-sm text-slate-600">{s.result.overall}</div> : null}
                     </>
                     : <div className="text-sm text-rose-600">{job.error ?? s?.error ?? "Not marked."}</div>}
                 </div>
-                {marked ? <button className="btn btn-outline btn-sm" onClick={() => openScript(s.id)}>Each question’s marks</button> : null}
+                <div className="flex gap-1">
+                  {marked ? <button className="btn btn-outline btn-sm" onClick={() => openScript(s.id)}>Each question’s marks</button> : null}
+                  {job.state === "failed" || slow ? <button className="btn btn-outline btn-sm" onClick={() => void again(job)}>Try again</button> : null}
+                </div>
               </div>
             );
           })}
@@ -357,9 +443,19 @@ function ScriptsStep({ data, reload }: { data: Data; reload: () => void }) {
     const fd = new FormData();
     for (const [k, v] of Object.entries(target)) if (v) fd.append(k, v);
     for (const f of Array.from(list)) fd.append("file", await shrink(f));
-    setWorking(w => ({ ...w, [key]: "Marking… (up to a minute)" }));
+    fd.append("background", "1");
     const r = await fetch(`/api/marking/${batch.id}/scripts`, { method: "POST", body: fd }).catch(() => null);
     const j: any = r ? await r.json().catch(() => null) : null;
+    // Marked on the server after the upload: follow it until the marks are in.
+    if (r?.ok && j?.queued && j.script?.id) {
+      setWorking(w => ({ ...w, [key]: "Marking… (up to a minute)" }));
+      reload();
+      const done = await waitForScript({ script_id: j.script.id });
+      setWorking(w => { const n = { ...w }; delete n[key]; return n; });
+      if (!done) setErrs(e => ({ ...e, [key]: "Still marking. Refresh the page in a minute; if it shows “Waiting”, use “Mark again”." }));
+      reload();
+      return;
+    }
     // A slow connection can be cut off while the server is still marking: keep checking for the result.
     if ((!r || r.status >= 500) && !j?.error && (target.student_id || target.script_id)) {
       setWorking(w => ({ ...w, [key]: "Still marking… (the connection was slow; checking for the result)" }));
@@ -386,10 +482,10 @@ function ScriptsStep({ data, reload }: { data: Data; reload: () => void }) {
   }
   async function remark(key: string, s: Script) {
     setWorking(w => ({ ...w, [key]: "Marking… (up to a minute)" })); setErrs(e => { const n = { ...e }; delete n[key]; return n; });
-    const r = await send<{ error?: string }>(`/api/marking/${batch.id}/scripts`, { action: "remark", script_id: s.id });
+    const r = await send<{ error?: string }>(`/api/marking/${batch.id}/scripts`, { action: "remark", script_id: s.id, background: true });
+    if (r.ok) { reload(); if (!(await waitForScript({ script_id: s.id }))) setErrs(e => ({ ...e, [key]: "Still marking. Refresh the page in a minute." })); }
     setWorking(w => { const n = { ...w }; delete n[key]; return n; });
     if (!r.ok) setErrs(e => ({ ...e, [key]: r.error ?? "Could not mark it." }));
-    else if (r.data?.error) setErrs(e => ({ ...e, [key]: r.data.error! }));
     reload();
   }
 

@@ -44,18 +44,36 @@ export class AiDeclined extends Error {}
 
 const usable = (k: string | undefined) => Boolean(k?.trim() && !k.includes("replace"));
 
-/** An extra OpenAI-compatible text service. */
-export type ExtraProvider = { name: string; url: string; key: string; model: string; modelBest?: string };
+/**
+ * An extra OpenAI-compatible service. `vision` is the model that reads photos (scanned scripts); `pdf` when it
+ * also reads PDFs; `maxImages` / `visionMaxTokens` are the service's limits for such requests.
+ */
+export type ExtraProvider = { name: string; url: string; key: string; model: string; modelBest?: string;
+  vision?: string; pdf?: boolean; maxImages?: number; visionMaxTokens?: number };
 
+type Known = { name: string; url: string; model: string; keys: string[]; modelKey: string;
+  vision: string; visionKey: string; pdf?: boolean; maxImages?: number; visionMaxTokens?: number };
 /** Services that need only a key. Setting names are matched ignoring case, "_" and the Groq/Grog slip. */
-const KNOWN: { name: string; url: string; model: string; keys: string[]; modelKey: string }[] = [
-  // OpenAI (OPENAI_API_KEY): tried straight after Gemini. OPENAI_MODEL changes the model.
-  { name: "openai", url: "https://api.openai.com/v1", model: "gpt-4.1-mini", keys: ["OPENAIAPIKEY", "OPENAIKEY", "OPENAIAPI"], modelKey: "OPENAI_MODEL" },
-  // Groq retired its Llama 3.x models on 16 August 2026; gpt-oss-120b is its suggested replacement.
-  { name: "groq", url: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-120b", keys: ["GROQAPIKEY", "GROQAPI", "GROQKEY", "GROGAPIKEY", "GROGAPI", "GROGKEY"], modelKey: "GROQ_MODEL" },
-  // openrouter/free sends each request to one of OpenRouter's free models that can answer in JSON.
-  { name: "openrouter", url: "https://openrouter.ai/api/v1", model: "openrouter/free", keys: ["OPENROUTERAPIKEY", "OPENROUTERAPI", "OPENROUTERKEY"], modelKey: "OPENROUTER_MODEL" }
+const KNOWN: Known[] = [
+  // OpenAI (OPENAI_API_KEY): tried straight after Gemini. OPENAI_MODEL changes the model. It reads photos and PDFs.
+  { name: "openai", url: "https://api.openai.com/v1", model: "gpt-4.1-mini", keys: ["OPENAIAPIKEY", "OPENAIKEY", "OPENAIAPI"], modelKey: "OPENAI_MODEL",
+    vision: "gpt-4.1-mini", visionKey: "OPENAI_VISION_MODEL", pdf: true },
+  // Groq retired its Llama 3.x models on 16 August 2026; gpt-oss-120b is its suggested replacement. Photos go to its
+  // vision model (at most 5 per request).
+  { name: "groq", url: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-120b", keys: ["GROQAPIKEY", "GROQAPI", "GROQKEY", "GROGAPIKEY", "GROGAPI", "GROGKEY"], modelKey: "GROQ_MODEL",
+    vision: "meta-llama/llama-4-scout-17b-16e-instruct", visionKey: "GROQ_VISION_MODEL", maxImages: 5, visionMaxTokens: 8192 },
+  // openrouter/free sends each request to one of OpenRouter's free models that can do what it needs (JSON, photos).
+  { name: "openrouter", url: "https://openrouter.ai/api/v1", model: "openrouter/free", keys: ["OPENROUTERAPIKEY", "OPENROUTERAPI", "OPENROUTERKEY"], modelKey: "OPENROUTER_MODEL",
+    vision: "openrouter/free", visionKey: "OPENROUTER_VISION_MODEL", pdf: true }
 ];
+
+/** Whether this service can be sent these files (photos, and PDFs only where it reads them). */
+export function readsFiles(p: ExtraProvider, files: AiFile[]): boolean {
+  if (!p.vision) return false;
+  const pdfs = files.filter(f => f.mimeType === "application/pdf").length;
+  if (pdfs && !p.pdf) return false;
+  return !p.maxImages || files.length - pdfs <= p.maxImages;
+}
 function knownProviders(taken: ExtraProvider[]): ExtraProvider[] {
   const byShape = new Map<string, string>();
   for (const [k, v] of Object.entries(process.env)) if (v?.trim()) byShape.set(k.toUpperCase().replace(/[^A-Z0-9]/g, ""), v.trim());
@@ -63,7 +81,8 @@ function knownProviders(taken: ExtraProvider[]): ExtraProvider[] {
   for (const s of KNOWN) {
     if (taken.some(p => p.url.startsWith(s.url))) continue;   // already set up with the numbered settings
     const key = s.keys.map(k => byShape.get(k)).find(usable);
-    if (key) out.push({ name: s.name, url: s.url, key, model: process.env[s.modelKey]?.trim() || s.model });
+    if (key) out.push({ name: s.name, url: s.url, key, model: process.env[s.modelKey]?.trim() || s.model,
+      vision: process.env[s.visionKey]?.trim() || s.vision, pdf: s.pdf, maxImages: s.maxImages, visionMaxTokens: s.visionMaxTokens });
   }
   return out;
 }
@@ -75,7 +94,8 @@ export function extraProviders(): ExtraProvider[] {
     const url = env("URL"), key = env("KEY"), model = env("MODEL");
     if (!/^https:\/\//.test(url) || !usable(key) || !model) continue;
     const name = env("NAME").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 30) || `extra${i}`;
-    out.push({ name, url: url.replace(/\/+$/, ""), key, model, modelBest: env("MODEL_PRO") || undefined });
+    // AI_EXTRA_n_VISION_MODEL: a model of that service that reads photos (left out: it is not sent scanned pages).
+    out.push({ name, url: url.replace(/\/+$/, ""), key, model, modelBest: env("MODEL_PRO") || undefined, vision: env("VISION_MODEL") || undefined });
   }
   return [...out, ...knownProviders(out)];
 }
@@ -360,12 +380,21 @@ type ChatReply = {
 };
 
 async function callOpenAI(r: JsonRequest<z.ZodType>, p: ExtraProvider, jsonMode: boolean): Promise<Raw> {
-  const model = r.quality === "best" && p.modelBest ? p.modelBest : p.model;
+  const files = r.files ?? [];
+  const model = files.length && p.vision ? p.vision : r.quality === "best" && p.modelBest ? p.modelBest : p.model;
   const system = `${r.system}\n\nReply with JSON only, matching this JSON Schema exactly:\n${JSON.stringify(geminiSchema(r.schema))}`;
   const turns = r.turns?.length ? r.turns : [{ role: "user" as const, text: r.prompt ?? "" }];
+  // Photos (and PDFs where the service reads them) go with the first message.
+  const attach = files.map(f => f.mimeType === "application/pdf"
+    ? { type: "file", file: { filename: "document.pdf", file_data: `data:application/pdf;base64,${f.base64}` } }
+    : { type: "image_url", image_url: { url: `data:${f.mimeType};base64,${f.base64}`, detail: "high" } });
+  const cap = files.length && p.visionMaxTokens ? p.visionMaxTokens : 16384;
   const body: Record<string, unknown> = {
-    model, temperature: r.temperature ?? 0.7, max_tokens: Math.min(r.maxTokens ?? 8192, 16384),
-    messages: [{ role: "system", content: system }, ...turns.map(t => ({ role: t.role === "model" ? "assistant" : "user", content: t.text }))]
+    model, temperature: r.temperature ?? 0.7, max_tokens: Math.min(r.maxTokens ?? 8192, cap),
+    messages: [{ role: "system", content: system }, ...turns.map((t, i) => ({
+      role: t.role === "model" ? "assistant" : "user",
+      content: i === 0 && attach.length ? [...attach, { type: "text", text: t.text }] : t.text
+    }))]
   };
   if (jsonMode) body.response_format = { type: "json_object" };
   let res: Response;
@@ -448,8 +477,8 @@ export async function generateJson<S extends z.ZodType>(r: JsonRequest<S>): Prom
 
   let last: unknown = null;
   for (const slot of chain) {
-    // Documents (PDFs) need Gemini or Claude.
-    if (slot.kind === "openai" && r.files?.length) continue;
+    // Photos and PDFs go only to services that read them.
+    if (slot.kind === "openai" && r.files?.length && !readsFiles(slot.p, r.files)) continue;
     try {
       return await viaSlot(r, slot, log) as z.infer<S>;
     } catch (e) {
@@ -476,7 +505,8 @@ async function viaSlot(r: JsonRequest<z.ZodType>, slot: Slot, log: Log): Promise
     } catch (e) { if (!(e instanceof AiUnavailable)) await log(name, CLAUDE_MODEL, 0, 0, false); throw e; }
   }
   let strict = true, inTok = 0, outTok = 0;
-  let model = slot.kind === "gemini" ? geminiModel(r.quality) : (r.quality === "best" && slot.p.modelBest ? slot.p.modelBest : slot.p.model);
+  let model = slot.kind === "gemini" ? geminiModel(r.quality)
+    : r.files?.length && slot.p.vision ? slot.p.vision : (r.quality === "best" && slot.p.modelBest ? slot.p.modelBest : slot.p.model);
   for (let attempt = 0; attempt < 2; attempt++) {
     let raw: Raw;
     try { raw = slot.kind === "gemini" ? await callGemini(r, strict) : await callOpenAI(r, slot.p, strict); }

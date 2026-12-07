@@ -84,9 +84,11 @@ export async function pagesAsFiles(svc: any, paths: string[]): Promise<AiFile[]>
 }
 
 /** Marks one script with the AI; returns what to save on the script row. */
-export async function markWithAi(batch: Batch, files: AiFile[], subject: string | null) {
+export async function markWithAi(batch: Batch, files: AiFile[], subject: string | null, who?: { tenantId: string; userId: string | null }) {
   const ai = await generateJson({
     task: "marking_script", schema: AiScriptSchema, files, temperature: 0.1, maxTokens: 32000, quality: "best", timeoutMs: 150_000,
+    // Named explicitly: marking may run after the upload's response has gone (no request to read them from).
+    ...(who ? { tenantId: who.tenantId, userId: who.userId } : {}),
     system: markingSystem(batch.strictness, batch.guide, subject),
     prompt: `The marking guide:\n\n${guidePrompt(batch.guide)}\n\nThe scanned pages of the student's script are attached (${files.length} file${files.length === 1 ? "" : "s"}). Mark it.`
   });

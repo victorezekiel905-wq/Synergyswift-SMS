@@ -289,7 +289,7 @@ describe("marking, end to end", () => {
     expect((await upload(id, { student_name: "Visitor" }, named("Chi Test"))).body.script).toMatchObject({ student_id: null, student_name: "Visitor" });
     // A failed quick scan keeps its label and can be marked again.
     const failed = await upload(id, { label: "Scan 6" }, new Error("AI down"));
-    expect(failed.body.script).toMatchObject({ status: "failed", student_name: null });
+    expect(failed.body.script).toMatchObject({ status: "failed", student_name: "Scan 6" });
     gen.mockResolvedValueOnce(named("Chi Test"));
     const re = await scriptsRoute.POST(json(`/api/marking/${id}/scripts`, { action: "remark", script_id: failed.body.script.id }), params(id));
     expect((await re.json()).script).toMatchObject({ status: "marked", student_id: CHI });
@@ -301,6 +301,38 @@ describe("marking, end to end", () => {
     const all = await (await batch.GET(json(`/api/marking/${loose}`, {}), params(loose))).json();
     expect(all.students).toEqual([]);
     expect(all.scripts).toHaveLength(1);
+  });
+
+  it("the scanner: each scan is answered at once and marked in the background", async () => {
+    const id = await newBatch();
+    await readGuide(id, GUIDE);
+    const settle = async (sid: string) => { for (let i = 0; i < 50 && db.marking_scripts!.find(s => s.id === sid)?.status === "new"; i++) await new Promise(r => setTimeout(r, 5)); };
+    const names = ["Ada Test", "Bayo Test", "Chi Test", "", "Someone Else"];
+    const sent: any[] = [];
+    for (const [i, n] of names.entries()) {
+      gen.mockResolvedValueOnce({ ...aiScript([["1", "B"]], [{ n: "1", score: 6 }]), student_name: n });
+      const s = await (await scriptsRoute.POST(form(`/api/marking/${id}/scripts`, { label: `Scan ${i + 1}`, background: "1" }, [{ name: "p.jpg", bytes: JPEG }]), params(id))).json();
+      expect(s).toMatchObject({ queued: true, script: { status: "new", pages: 1 } });
+      await settle(s.script.id);
+      sent.push(s);
+    }
+    const rows = sent.map(s => db.marking_scripts!.find(x => x.id === s.script.id)!);
+    expect(rows.map(r => r.status)).toEqual(["marked", "marked", "marked", "marked", "marked"]);
+    expect(rows.map(r => r.score)).toEqual([7, 7, 7, 7, 7]);
+    expect(rows.map(r => r.student_id)).toEqual([ADA, BAYO, CHI, null, null]);
+    expect(rows[3]!.student_name).toBe("Scan 4");
+    // Usage is counted against the school and the teacher even though no request is open any more.
+    expect(gen.mock.calls.at(-1)![0]).toMatchObject({ task: "marking_script", tenantId: T });
+    // An AI failure in the background is saved on the script, and "Try again" marks it in the background too.
+    gen.mockRejectedValueOnce(new Error("The AI is busy right now."));
+    const bad = await (await scriptsRoute.POST(form(`/api/marking/${id}/scripts`, { label: "Scan 6", background: "1" }, [{ name: "p.jpg", bytes: JPEG }]), params(id))).json();
+    await settle(bad.script.id);
+    expect(db.marking_scripts!.find(x => x.id === bad.script.id)).toMatchObject({ status: "failed", error: "The AI is busy right now." });
+    gen.mockResolvedValueOnce({ ...aiScript([["1", "A"]], []), student_name: "" });
+    const re = await (await scriptsRoute.POST(json(`/api/marking/${id}/scripts`, { action: "remark", script_id: bad.script.id, background: true }), params(id))).json();
+    expect(re).toMatchObject({ queued: true, script: { status: "new" } });
+    await settle(bad.script.id);
+    expect(db.marking_scripts!.find(x => x.id === bad.script.id)).toMatchObject({ status: "marked", score: 0, student_name: "Scan 6" });
   });
 
   it("pages open through a short-lived link; deleting a script or the batch removes its pages", async () => {
