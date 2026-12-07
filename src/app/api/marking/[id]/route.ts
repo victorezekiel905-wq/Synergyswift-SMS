@@ -3,7 +3,7 @@ import { z } from "zod/v4";
 import { requireCtx, ROLES, jsonError, readJson } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/service";
 import { studentName } from "@/lib/school";
-import { GuideSchema, maxScore, totalScript, type ScriptItem } from "@/lib/marking/marking";
+import { GuideSchema, applyEdits, maxScore, type ScriptItem } from "@/lib/marking/marking";
 import { BUCKET, loadBatch } from "@/lib/marking/server";
 
 export const dynamic = "force-dynamic";
@@ -41,7 +41,7 @@ const Patch = z.object({
   guide: GuideSchema.optional()
 });
 
-/** Changes the settings or the guide. A new guide re-adds every script (marks already given stay). */
+/** Changes the settings or the guide. A new guide re-adds every script: objective re-marked by the key, theory marks kept. */
 export async function PATCH(req: NextRequest, props: { params: Promise<{ id: string }> }) {
   const { id } = await props.params;
   const ctx = await requireCtx(ROLES.staff, "marking");
@@ -58,10 +58,9 @@ export async function PATCH(req: NextRequest, props: { params: Promise<{ id: str
     const guide = p.data.guide;
     const { data: scripts } = await ctx.sb.from("marking_scripts").select("id,result").eq("batch_id", id).not("result", "is", null);
     for (const s of scripts ?? []) {
-      const marks = new Map(guide.items.map(g => [`${g.section}:${g.n}`, g.marks]));
-      const items: ScriptItem[] = ((s.result?.items ?? []) as ScriptItem[]).filter(i => marks.has(`${i.section}:${i.n}`))
-        .map(i => { const max = marks.get(`${i.section}:${i.n}`)!; return { ...i, max, score: Math.min(i.score, max) }; });
-      const t = totalScript(guide, items);
+      // Objective answers are re-marked by the (perhaps corrected) key; theory marks stay within their new marks;
+      // questions added to the guide appear as not answered, questions removed go.
+      const t = applyEdits(guide, (s.result?.items ?? []) as ScriptItem[], []);
       await ctx.sb.from("marking_scripts").update({ result: { ...s.result, items: t.items }, score: t.score, max_score: t.max, updated_at: new Date().toISOString() }).eq("id", s.id);
     }
   }

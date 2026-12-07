@@ -5,7 +5,7 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { generateJson, aiErrorMessage, type AiFile } from "@/lib/ai";
 import { loadQuestions } from "@/lib/exams/server";
 import { AiGuideSchema, GUIDE_SYSTEM, guideFromAi, guideFromExam } from "@/lib/marking/marking";
-import { loadBatch, pageType } from "@/lib/marking/server";
+import { MAX_TOTAL_BYTES, loadBatch, pageType } from "@/lib/marking/server";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 180;
@@ -42,7 +42,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
   const ai: AiFile[] = [];
   for (const f of files) {
     const bytes = new Uint8Array(await f.arrayBuffer());
-    if (bytes.length > 20 * 1024 * 1024) return jsonError(`${f.name} is larger than 20 MB`);
+    if (bytes.length > MAX_TOTAL_BYTES) return jsonError(`${f.name} is larger than 14 MB`);
     if (/\.docx$/i.test(f.name) || (bytes[0] === 0x50 && bytes[1] === 0x4b)) {
       try { texts.push((await mammoth.extractRawText({ buffer: Buffer.from(bytes) })).value.slice(0, 60_000)); }
       catch { return jsonError(`${f.name}: this Word file could not be read; save it as .docx or PDF`); }
@@ -53,6 +53,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
     if (!t) return jsonError(`${f.name}: use Word (.docx), PDF or photos`);
     ai.push({ mimeType: t.type, base64: Buffer.from(bytes).toString("base64") });
   }
+  if (ai.reduce((s, f) => s + f.base64.length * 0.75, 0) > MAX_TOTAL_BYTES) return jsonError("those files are too large together (over 14 MB): upload fewer pages, or the Word file");
   if (!ai.length && !texts.join("").trim()) return jsonError("add the question paper or marking guide (a file or pasted text)");
   try {
     const out = await generateJson({

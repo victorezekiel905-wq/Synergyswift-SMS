@@ -7,9 +7,10 @@ import { AiScriptSchema, GuideSchema, guidePrompt, markingSystem, scriptFromAi, 
 
 export const BUCKET = "marking-scripts";
 export const MAX_PAGES = 16;
-export const MAX_PAGE_BYTES = 6 * 1024 * 1024;
-export const MAX_PDF_BYTES = 18 * 1024 * 1024;
-export const MAX_TOTAL_BYTES = 18 * 1024 * 1024;
+// The AI accepts about 20 MB per request once encoded (a third larger), and Claude 5 MB per photo.
+export const MAX_PAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_PDF_BYTES = 14 * 1024 * 1024;
+export const MAX_TOTAL_BYTES = 14 * 1024 * 1024;
 
 export const MISSING = "Script marking is not set up yet. Run the SQL file \"Synergy Swift - Script marking (run this).sql\" in Supabase, then try again.";
 export const tableMissing = (m?: string | null) => Boolean(m && /marking_(batches|scripts)/.test(m) && /does not exist|schema cache|not find/i.test(m));
@@ -46,11 +47,10 @@ export async function readPages(files: File[]): Promise<{ pages: { bytes: Uint8A
     const bytes = new Uint8Array(await f.arrayBuffer());
     const t = pageType(bytes);
     if (!t) return { pages: [], error: `${f.name}: use photos (JPG, PNG, WebP) or a PDF` };
-    if (bytes.length > (t.ext === "pdf" ? MAX_PDF_BYTES : MAX_PAGE_BYTES)) return { pages: [], error: `${f.name} is too large (photos up to 6 MB, a PDF up to 18 MB)` };
+    if (bytes.length > (t.ext === "pdf" ? MAX_PDF_BYTES : MAX_PAGE_BYTES)) return { pages: [], error: `${f.name} is too large (photos up to 5 MB, a PDF up to 14 MB)` };
     pages.push({ bytes, ...t });
   }
-  // The AI reads at most about 20 MB at once.
-  if (pages.reduce((s, p) => s + p.bytes.length, 0) > MAX_TOTAL_BYTES) return { pages: [], error: "these pages are too large together (over 18 MB): take the photos at a lower size, or upload fewer pages" };
+  if (pages.reduce((s, p) => s + p.bytes.length, 0) > MAX_TOTAL_BYTES) return { pages: [], error: "these pages are too large together (over 14 MB): take the photos at a lower size, or upload fewer pages" };
   return { pages, error: null };
 }
 
@@ -86,7 +86,7 @@ export async function pagesAsFiles(svc: any, paths: string[]): Promise<AiFile[]>
 /** Marks one script with the AI; returns what to save on the script row. */
 export async function markWithAi(batch: Batch, files: AiFile[], subject: string | null) {
   const ai = await generateJson({
-    task: "marking_script", schema: AiScriptSchema, files, temperature: 0.1, maxTokens: 16000, quality: "best", timeoutMs: 150_000,
+    task: "marking_script", schema: AiScriptSchema, files, temperature: 0.1, maxTokens: 32000, quality: "best", timeoutMs: 150_000,
     system: markingSystem(batch.strictness, batch.guide, subject),
     prompt: `The marking guide:\n\n${guidePrompt(batch.guide)}\n\nThe scanned pages of the student's script are attached (${files.length} file${files.length === 1 ? "" : "s"}). Mark it.`
   });

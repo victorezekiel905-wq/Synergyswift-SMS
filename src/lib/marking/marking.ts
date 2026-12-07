@@ -103,34 +103,60 @@ export function guideFromExam(questions: ExamQuestion[]): Guide {
 
 /* ---------------- marking objective answers ---------------- */
 
-/** The letter a key starts with ("B. Abuja" -> "B"), or null when the key is not a lettered option. */
-export function keyLetter(key: string): string | null {
-  const m = /^\s*\(?([A-J])\)?(?:[.):\s]|$)/i.exec(key);
-  return m ? m[1]!.toUpperCase() : null;
-}
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+// A lettered option (A to E): "B", "(b)", "B.", "B) Abuja", "B - Abuja", "B Abuja".
+const LETTERED = /^\s*\(?([A-E])\)?(?:\s*[.):-]\s*(.*)|\s+(.+)|\s*)$/is;
 
 /**
- * Marks one objective answer against its key. A letter is compared with the key's letter; a word or
- * number with the key's words (any of "x or y"), ignoring case, spaces and punctuation. Unclear ("B/C",
- * two letters, crossed out) earns nothing, as on a marked paper.
+ * The option letter of a key ("B. Abuja" -> "B"), or null when the key is a word or number. "A noun" or
+ * "A cell wall" are words, not option A; "True"/"False" are not letters.
+ */
+export function keyLetter(key: string): string | null {
+  const m = LETTERED.exec(key);
+  if (!m) return null;
+  const letter = m[1]!.toUpperCase();
+  if (m[3] !== undefined && letter === "A") return null;
+  return letter;
+}
+const keyText = (key: string) => { const m = LETTERED.exec(key); return m ? (m[2] ?? m[3] ?? "").trim() : key.trim(); };
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+/** A question number as printed or read: "Q1", "1.", "No. 1", "1(a)", "1 a" -> "1", "1a". */
+export const normN = (s: string) => s.toLowerCase().trim().replace(/^(q(uestion)?|no\.?|number)\s*/, "").replace(/[\s().:,-]+/g, "");
+
+/**
+ * Marks one objective answer against its key. A letter is compared with the key's letter (a letter
+ * followed by the option's words, "B. Abuja", counts as the letter); a word or number with the key's
+ * words (any of "x or y"), ignoring case, spaces and punctuation. Unclear ("B/C", "B, C", crossed out)
+ * earns nothing, as on a marked paper.
  */
 export function markObjective(item: GuideItem, written: string): { score: number; correct: boolean } {
   const w = written.trim();
   if (!w) return { score: 0, correct: false };
+  const right = { score: item.marks, correct: true }, wrong = { score: 0, correct: false };
   const kl = keyLetter(item.answer);
   if (kl) {
-    const letter = /^\(?([A-J])\)?\.?$/i.exec(w)?.[1]?.toUpperCase();
-    if (letter) return letter === kl ? { score: item.marks, correct: true } : { score: 0, correct: false };
-    // A word answer to a lettered question: right when it is the key's option text.
-    const text = norm(item.answer.replace(/^\s*\(?[A-J]\)?[.):\s]*/i, ""));
-    const ok = Boolean(text) && norm(w) === text;
-    return { score: ok ? item.marks : 0, correct: ok };
+    const m = /^(?:option\s+)?\(?([A-E])\)?(?:\s*[.):-]\s*.*)?$/is.exec(w);
+    if (m) return m[1]!.toUpperCase() === kl ? right : wrong;
+    // The option's words written instead of the letter ("Abuja", or "B Abuja").
+    const text = norm(keyText(item.answer));
+    return text && (norm(w) === text || norm(w) === `${kl.toLowerCase()} ${text}`) ? right : wrong;
   }
   const tf = (s: string) => (/^(t|true|yes)$/i.test(s.trim()) ? "true" : /^(f|false|no)$/i.test(s.trim()) ? "false" : null);
   if (tf(item.answer) && tf(w)) { const ok = tf(item.answer) === tf(w); return { score: ok ? item.marks : 0, correct: ok }; }
   const ok = item.answer.split(/\s+or\s+|;|\//i).map(norm).filter(Boolean).includes(norm(w));
   return { score: ok ? item.marks : 0, correct: ok };
+}
+
+/** An objective answer's mark, and the reason, by the key. */
+export function objectiveItem(g: GuideItem, written: string): Pick<ScriptItem, "student_answer" | "score" | "found" | "why" | "should_have"> {
+  const w = written.trim();
+  const m = markObjective(g, w);
+  const key = g.answer.trim();
+  return {
+    student_answer: w, score: m.score, found: Boolean(w),
+    why: !w ? "No answer (or more than one, or unclear)." : m.correct ? "Correct." : `Chose ${w}; the answer is ${key || "not in the key"}.`,
+    should_have: m.correct ? "" : key ? `Answer: ${key}` : ""
+  };
 }
 
 /* ---------------- totals ---------------- */
@@ -187,14 +213,12 @@ export function applyEdits(guide: Guide, current: ScriptItem[], edits: ItemEdit[
     if (e?.why !== undefined) next.why = e.why.slice(0, 600);
     if (e?.should_have !== undefined) next.should_have = e.should_have.slice(0, 1200);
     if (g.section === "objective") {
-      if (e?.student_answer !== undefined) {
-        next.student_answer = e.student_answer.trim().slice(0, 200);
-        const m = markObjective(g, next.student_answer);
-        next.found = Boolean(next.student_answer);
-        if (e.why === undefined) next.why = !next.found ? "No answer (or more than one, or unclear)." : m.correct ? "Correct." : `Chose ${next.student_answer}; the answer is ${g.answer.trim() || "not in the key"}.`;
-        if (e.should_have === undefined) next.should_have = m.correct ? "" : g.answer.trim() ? `Answer: ${g.answer.trim()}` : "";
-      }
-      next.score = markObjective(g, next.student_answer).score;
+      // Always re-marked by the key as it is now (a key corrected in the guide changes the mark and the reason).
+      if (e?.student_answer !== undefined) next.student_answer = e.student_answer.trim().slice(0, 200);
+      const o = objectiveItem(g, next.student_answer);
+      next.score = o.score; next.found = o.found;
+      if (e?.why === undefined) next.why = o.why;
+      if (e?.should_have === undefined) next.should_have = o.should_have;
     } else {
       if (e?.student_answer !== undefined) next.student_answer = e.student_answer.slice(0, 1500);
       if (e?.score !== undefined) { next.score = clampScore(e.score, g.marks); if (next.score > 0) next.found = true; }
@@ -271,22 +295,14 @@ export function guidePrompt(guide: Guide): string {
 
 /** Turns the AI's answer into the script's marks: objective marked by the key, theory checked and capped. */
 export function scriptFromAi(guide: Guide, ai: AiScript): ScriptResult & { student_name: string } {
+  // Numbers as the AI wrote them ("Q1", "1.", "1(a)") are matched to the guide's ("1", "1a").
   const written = new Map<string, string>();
-  for (const o of ai.objective) if (!written.has(o.n.trim())) written.set(o.n.trim(), o.written ?? "");
+  for (const o of ai.objective) { const k = normN(o.n); const w = (o.written ?? "").trim(); if (!written.get(k)) written.set(k, w); }
   const theory = new Map<string, AiScript["theory"][number]>();
-  for (const t of ai.theory) { const k = t.n.trim(); const had = theory.get(k); if (!had || (t.found && t.score > had.score)) theory.set(k, t); }
+  for (const t of ai.theory) { const k = normN(t.n); const had = theory.get(k); if (!had || (t.found && (!had.found || t.score > had.score))) theory.set(k, t); }
   const items: ScriptItem[] = guide.items.map(g => {
-    if (g.section === "objective") {
-      const w = (written.get(g.n) ?? "").trim().slice(0, 200);
-      const m = markObjective(g, w);
-      const key = g.answer.trim();
-      return {
-        n: g.n, section: "objective", student_answer: w, score: m.score, max: g.marks, found: Boolean(w),
-        why: !w ? "No answer (or more than one, or unclear)." : m.correct ? "Correct." : `Chose ${w}; the answer is ${key || "not in the key"}.`,
-        should_have: m.correct ? "" : key ? `Answer: ${key}` : ""
-      };
-    }
-    const t = theory.get(g.n);
+    if (g.section === "objective") return { n: g.n, section: "objective", max: g.marks, ...objectiveItem(g, (written.get(normN(g.n)) ?? "").slice(0, 200)) };
+    const t = theory.get(normN(g.n));
     if (!t || !t.found) {
       return { n: g.n, section: "theory", student_answer: t?.student_answer?.slice(0, 1500) ?? "", score: 0, max: g.marks, found: false,
         why: t?.why?.slice(0, 600) || "Not attempted.", should_have: (t?.should_have || g.answer).slice(0, 1200) };

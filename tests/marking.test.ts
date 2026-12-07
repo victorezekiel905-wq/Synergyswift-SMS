@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   GuideSchema, applyEdits, clampScore, countedTheory, guideFromAi, guideFromExam, keyLetter, markObjective, markingSystem, maxScore,
-  scaleTo, scriptFromAi, totalScript, guidePrompt, type Guide, type GuideItem, type ScriptItem
+  normN, objectiveItem, scaleTo, scriptFromAi, totalScript, guidePrompt, type Guide, type GuideItem, type ScriptItem
 } from "../src/lib/marking/marking";
 import { fitSize, levels, stretchLevels } from "../src/lib/marking/enhance";
 import { modulesInGroups, planModules, DEFAULT_PLANS, MODULE_GROUPS } from "../src/lib/saas";
@@ -43,6 +43,38 @@ describe("objective answers are marked by the key", () => {
   });
   it("an empty key never marks anything right", () => {
     expect(markObjective(obj("1", ""), "B").score).toBe(0);
+  });
+  it("counts a letter written with its option's words", () => {
+    const q = obj("1", "B. Abuja");
+    for (const w of ["B. Abuja", "b) abuja", "(B) Abuja", "Option B", "B - Abuja", "B Abuja"]) expect(markObjective(q, w).correct).toBe(true);
+    expect(markObjective(q, "C. Abuja").correct).toBe(false);
+  });
+  it("a key that starts with the word 'A' is a word, not option A", () => {
+    expect(keyLetter("A noun")).toBe(null);
+    expect(keyLetter("A. noun")).toBe("A");
+    expect(markObjective(obj("1", "A noun"), "a noun").correct).toBe(true);
+    expect(markObjective(obj("1", "A noun"), "A").correct).toBe(false);
+  });
+  it("matches question numbers however they were written", () => {
+    for (const s of ["1", "Q1", "q 1", "1.", "Question 1", "No. 1", " 1 "]) expect(normN(s)).toBe("1");
+    for (const s of ["1a", "1(a)", "1 (a)", "1.a", "Q1a"]) expect(normN(s)).toBe("1a");
+    expect(normN("10")).not.toBe(normN("1"));
+  });
+  it("says why an objective answer is right or wrong", () => {
+    expect(objectiveItem(obj("1", "B"), "B")).toMatchObject({ score: 1, found: true, why: "Correct." });
+    const wrong = objectiveItem(obj("1", "B"), "c");
+    expect(wrong.score).toBe(0);
+    expect(wrong.why).toContain("B");
+    expect(wrong.should_have).toBe("Answer: B");
+    expect(objectiveItem(obj("1", "B"), "").found).toBe(false);
+  });
+  it("re-marks objective answers when the key is corrected", () => {
+    const g1 = guide([obj("1", "B"), obj("2", "C")]);
+    const first = applyEdits(g1, [], [{ section: "objective", n: "1", student_answer: "B" }, { section: "objective", n: "2", student_answer: "D" }]);
+    expect(first.score).toBe(1);
+    const fixed = applyEdits(guide([obj("1", "B"), obj("2", "D")]), first.items, []);
+    expect(fixed.score).toBe(2);
+    expect(fixed.items.find(i => i.n === "2")?.why).toBe("Correct.");
   });
 });
 

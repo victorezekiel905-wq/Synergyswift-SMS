@@ -405,7 +405,7 @@ async function callClaude(r: JsonRequest<z.ZodType>): Promise<{ raw: Raw; parsed
   try {
     const res = await claude.messages.parse(
       {
-        model: CLAUDE_MODEL, max_tokens: Math.max(r.maxTokens ?? 16000, 4000), thinking: { type: "adaptive" },
+        model: CLAUDE_MODEL, max_tokens: Math.min(Math.max(r.maxTokens ?? 16000, 4000), 20000), // the SDK refuses longer non-streamed requests thinking: { type: "adaptive" },
         output_config: { effort: r.quality === "best" ? "high" : "medium", format: zodOutputFormat(r.schema as never) },
         system: r.system, messages, fallbacks: "default"
       } as never,

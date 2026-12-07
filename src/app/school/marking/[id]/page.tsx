@@ -18,7 +18,7 @@ type Batch = { id: string; title: string; exam_id: string | null; class_group_id
   strictness: string; guide: Guide; max: number; subject: string | null; class_name: string | null; sent_at: string | null };
 type Student = { id: string; name: string; admission_no: string | null };
 type Script = { id: string; student_id: string | null; student_name: string | null; pages: number; status: "new" | "marked" | "checked" | "failed";
-  result: { items: ScriptItem[]; overall: string; unreadable: string[] } | null; score: number | null; max_score: number | null; error: string | null; marked_at: string | null };
+  result: { items: ScriptItem[]; overall: string; unreadable: string[] } | null; score: number | null; max_score: number | null; error: string | null; marked_at: string | null; updated_at: string };
 type Data = { batch: Batch; students: Student[]; scripts: Script[] };
 
 const fmt = (n: number | null | undefined) => (n === null || n === undefined ? "—" : Number.isInteger(Number(n)) ? String(Number(n)) : Number(n).toFixed(1));
@@ -87,12 +87,12 @@ function GuideStep({ batch, onSaved }: { batch: Batch; onSaved: () => void }) {
     const r = await send(`/api/marking/${batch.id}`, { guide: { ...guide, items: guide.items.map(x => ({ ...x, n: x.n.trim(), marks: Number(x.marks) || 0 })) } }, "PATCH");
     setBusy(null);
     if (!r.ok) { setErr(r.error ?? "Could not save."); return; }
-    setDirty(false); setOk("Guide saved. Scripts already marked have been re-added with it."); onSaved();
+    setDirty(false); setOk(`Guide saved. Marked scripts were re-added: objective answers re-marked by the key; theory marks kept (use “Mark again” on a script to re-mark its theory with the new guide).${batch.sent_at ? " Scores were sent before: send them again so the report card has the new totals." : ""}`); onSaved();
   }
   async function readGuide() {
     setBusy("read"); setErr(null); setOk(null);
     const fd = new FormData();
-    for (const f of files) fd.append("file", f);
+    for (const f of files) fd.append("file", await shrink(f));
     if (text.trim()) fd.append("text", text);
     const r = await fetch(`/api/marking/${batch.id}/guide`, { method: "POST", body: fd }).catch(() => null);
     const j = r ? await r.json().catch(() => ({})) : {};
@@ -310,7 +310,7 @@ function ScriptsStep({ data, reload }: { data: Data; reload: () => void }) {
         <table className="w-full text-sm">
           <tbody>
             {shown.map(st => row(st.id, st.name, st.admission_no, byStudent.get(st.id), { student_id: st.id }))}
-            {filter === "all" ? others.map(s => row(s.id, s.student_name || "Unnamed script", "Not linked to a student", s, { script_id: s.id })) : null}
+            {filter === "all" ? others.map(s => row(s.id, s.student_name || "Unnamed script", s.student_id ? "No longer in this class" : "Not linked to a student (link it when checking)", s, { script_id: s.id })) : null}
           </tbody>
         </table>
       </div>
@@ -339,7 +339,13 @@ function ScriptModal({ batch, script, students, scripts, onClose, onSaved }: { b
   const [err, setErr] = useState<string | null>(null);
   const [page, setPage] = useState(0);
   const touched = useRef(new Set<string>());
-  useEffect(() => { setItems(script.result?.items ?? []); setOverall(script.result?.overall ?? ""); setStudentId(script.student_id ?? ""); setPage(0); touched.current.clear(); }, [script]);
+  // Only when this script itself changes (another script finishing in the background must not wipe unsaved changes).
+  useEffect(() => {
+    setItems(script.result?.items ?? []); setOverall(script.result?.overall ?? ""); setStudentId(script.student_id ?? "");
+    touched.current.clear(); setErr(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [script.id, script.updated_at]);
+  useEffect(() => { setPage(0); }, [script.id]);
   const name = students.find(s => s.id === script.student_id)?.name ?? script.student_name ?? "Script";
   const keyOf = (i: ScriptItem) => `${i.section}:${i.n}`;
   const guideOf = (i: ScriptItem) => batch.guide.items.find(g => g.section === i.section && g.n === i.n);
@@ -350,13 +356,25 @@ function ScriptModal({ batch, script, students, scripts, onClose, onSaved }: { b
 
   async function save(checked: boolean) {
     setBusy(checked ? "check" : "save"); setErr(null);
-    const edits = items.filter(i => touched.current.has(keyOf(i))).map(i => ({ n: i.n, section: i.section, student_answer: i.student_answer, score: Number(i.score) || 0, why: i.why, should_have: i.should_have }));
-    const body: Record<string, unknown> = { action: "save", script_id: script.id, checked, overall, items: edits };
+    // Objective: only the (corrected) answer; the server marks it by the key and writes the reason.
+    const edits = items.map(i => i.section === "objective"
+      ? { n: i.n, section: i.section, student_answer: (i.student_answer ?? "").slice(0, 1500) }
+      : { n: i.n, section: i.section, score: Number(i.score) || 0, why: (i.why ?? "").slice(0, 600), should_have: (i.should_have ?? "").slice(0, 1200) });
+    const body: Record<string, unknown> = { action: "save", script_id: script.id, checked, overall: overall.slice(0, 1200), items: edits };
     if (studentId !== (script.student_id ?? "")) body.student_id = studentId || null;
     const r = await send(`/api/marking/${batch.id}/scripts`, body);
     setBusy(null);
     if (!r.ok) { setErr(r.error ?? "Could not save."); return; }
     onSaved(checked ? unchecked[0]?.id ?? null : script.id);
+  }
+  async function remarkNow() {
+    if (!confirm("Mark this script again from its pages? Your changes to its marks are replaced.")) return;
+    setBusy("remark"); setErr(null);
+    const r = await send<{ error?: string }>(`/api/marking/${batch.id}/scripts`, { action: "remark", script_id: script.id });
+    setBusy(null);
+    if (!r.ok) { setErr(r.error ?? "Could not mark it."); return; }
+    if (r.data?.error) { setErr(r.data.error); return; }
+    onSaved(script.id);
   }
   async function del() {
     if (!confirm("Delete this script and its scanned pages?")) return;
@@ -433,6 +451,7 @@ function ScriptModal({ batch, script, students, scripts, onClose, onSaved }: { b
           <div className="flex flex-wrap items-center gap-2">
             <span className="mr-auto text-sm">Total now about <b>{fmt(preview)}</b> / {fmt(script.max_score)}<span className="text-xs text-slate-500"> (worked out exactly on save)</span></span>
             <button className="btn btn-ghost btn-sm text-rose-600" onClick={() => void del()}>Delete</button>
+            <button className="btn btn-outline btn-sm" disabled={!!busy || !script.pages} title="Mark this script again from its pages with the current guide (your changes to it are replaced)" onClick={() => void remarkNow()}>{busy === "remark" ? "Marking…" : "Mark again"}</button>
             <button className="btn btn-outline" disabled={!!busy} onClick={() => void save(false)}>{busy === "save" ? "Saving…" : "Save"}</button>
             <button className="btn btn-success" disabled={!!busy} onClick={() => void save(true)}>{busy === "check" ? "Saving…" : unchecked.length ? "Checked: next script" : "Checked"}</button>
           </div>
