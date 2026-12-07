@@ -175,9 +175,68 @@ function Console() {
     } catch { /* not allowed or not supported: a normal window, dragged to the projector */ }
     out.current = window.open(url, `ss-studio-output-${key}`, features);
     if (!out.current) setMsg("The browser blocked the output window. Allow pop-ups for this site, then try again.");
-    else if (screens === 1) setMsg("Only one screen found: the projector is showing a copy of this screen, so the audience sees this console. Press Windows + P, choose Extend, then open the output window again.");
+    else if (screens === 1) setMsg("Only one screen found: the projector is showing a copy of this screen, so the audience sees this console. Press Windows + P, choose Extend, then open the output window again. If Extend does not work (an IFP or a TV with its own browser), use Another screen instead.");
     else if (screens > 1) setMsg("Output is on the projector. If it is not full screen, click it once (or press F there).");
     else setMsg("Drag the output window to the projector, then click it once (or press F) for full screen.");
+  }
+
+  // Other screens (an IFP, smart TV or second laptop) that open /screen and type a code: they get every
+  // change over the internet, one at a time, the latest first.
+  const [screen, setScreen] = useState<{ id: string; code: string } | null>(null);
+  const [screenQr, setScreenQr] = useState<string | null>(null);
+  const [screenOpen, setScreenOpen] = useState(false);
+  const [screenErr, setScreenErr] = useState<string | null>(null);
+  const screenKey = `ss-studio-screen:${key}`;
+  useEffect(() => {
+    try { const s = sessionStorage.getItem(screenKey); setScreen(s ? JSON.parse(s) : null); } catch { setScreen(null); }
+  }, [screenKey]);
+  useEffect(() => {
+    if (!screen) { setScreenQr(null); return; }
+    QRCode.toDataURL(`${location.origin}/screen?code=${screen.code}`, { margin: 1, width: 220 }).then(setScreenQr, () => setScreenQr(null));
+  }, [screen]);
+  const pushing = useRef(false);
+  const pending = useRef<{ program: Program; school: typeof school } | null>(null);
+  const pushNext = useCallback(async (id: string) => {
+    if (pushing.current) return;
+    pushing.current = true;
+    while (pending.current) {
+      const m = pending.current; pending.current = null;
+      const r = await fetch("/api/studio/screens", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "push", id, program: m.program, school: m.school }) }).catch(() => null);
+      if (r && r.status === 410) { setScreen(null); try { sessionStorage.removeItem(screenKey); } catch { /* */ } break; }
+      setScreenErr(r && r.ok ? null : "Other screens: could not send the last change. Retrying…");
+      if (!r || !r.ok) { if (!pending.current) pending.current = m; await new Promise(res => setTimeout(res, 1500)); }
+    }
+    pushing.current = false;
+  }, [screenKey]);
+  useEffect(() => {
+    if (!screen) return;
+    pending.current = { program, school };
+    void pushNext(screen.id);
+  }, [program, school, screen, pushNext]);
+  async function openScreen() {
+    setScreenOpen(true); setScreenErr(null);
+    if (screen) return;
+    const r = await fetch("/api/studio/screens", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "open", title: show.title || "Presentation" }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { setScreenErr(j.error ?? "Could not start. Please try again."); return; }
+    const s = { id: j.id as string, code: j.code as string };
+    setScreen(s);
+    try { sessionStorage.setItem(screenKey, JSON.stringify(s)); } catch { /* */ }
+  }
+  async function newScreenCode() {
+    if (!screen) return;
+    const r = await fetch("/api/studio/screens", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "code", id: screen.id }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { setScreenErr(j.error ?? "Could not make a new code."); return; }
+    const s = { ...screen, code: j.code as string };
+    setScreen(s);
+    try { sessionStorage.setItem(screenKey, JSON.stringify(s)); } catch { /* */ }
+  }
+  async function endScreen() {
+    if (!screen || !confirm("Stop showing on the other screens? They go back to the code page.")) return;
+    await fetch("/api/studio/screens", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "end", id: screen.id }) }).catch(() => null);
+    setScreen(null); setScreenOpen(false);
+    try { sessionStorage.removeItem(screenKey); } catch { /* */ }
   }
 
   async function save() {
@@ -225,7 +284,35 @@ function Console() {
         </select>
         <button className={`${btn} ${dirty ? "bg-amber-400 text-black hover:bg-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={save} disabled={saving}>{saving ? "Saving…" : dirty ? "Save changes" : "Saved"}</button>
         <span className="mx-1 h-5 w-px bg-white/10" />
-        <button className={`${btn} bg-brand-600 text-white hover:bg-brand-500`} onClick={openOutput}>Open output window</button>
+        <button className={`${btn} bg-brand-600 text-white hover:bg-brand-500`} onClick={openOutput} title="On a projector or screen connected to this computer (extended)">Open output window</button>
+        <span className="relative">
+          <button className={`${btn} ${screen ? "bg-emerald-500 text-black" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={() => (screenOpen ? setScreenOpen(false) : void openScreen())}
+            title="An IFP, smart TV or another computer shows it over the internet">{screen ? `Another screen · ${screen.code}` : "Another screen (IFP / TV)"}</button>
+          {screenOpen ? (
+            <div className="absolute left-0 top-full z-30 mt-2 w-80 space-y-3 rounded-lg bg-slate-900 p-4 text-sm shadow-2xl ring-1 ring-white/15">
+              <p className="font-semibold">Show on an IFP, smart TV or another computer</p>
+              {screen ? (
+                <>
+                  <ol className="list-decimal space-y-1 pl-4 text-xs text-slate-300">
+                    <li>On that screen open the browser and go to <b className="text-white">{typeof location !== "undefined" ? location.host : ""}/screen</b> (or scan the code).</li>
+                    <li>Type this code and tap Connect. It goes full screen.</li>
+                  </ol>
+                  <div className="flex items-center gap-3">
+                    {screenQr ? <img src={screenQr} alt="Scan to show on that screen" className="h-24 w-24 rounded bg-white p-1" /> : null}
+                    <p className="font-mono text-3xl font-bold tracking-[0.25em]">{screen.code}</p>
+                  </div>
+                  <p className="text-[11px] text-slate-400">Everything you put live shows there within about a second. Any number of screens can use the code. Phone cameras show only on this computer&apos;s output window.</p>
+                  <div className="flex flex-wrap gap-1">
+                    <button className={dark} onClick={() => void newScreenCode()} title="Screens already showing carry on">New code</button>
+                    <button className={`${btn} bg-rose-700 text-white hover:bg-rose-600`} onClick={() => void endScreen()}>Stop other screens</button>
+                    <button className={`${dark} ml-auto`} onClick={() => setScreenOpen(false)}>Close</button>
+                  </div>
+                </>
+              ) : <p className="text-xs text-slate-300">{screenErr ?? "Making a code…"}</p>}
+              {screen && screenErr ? <p className="text-xs text-amber-300">{screenErr}</p> : null}
+            </div>
+          ) : null}
+        </span>
         <button className={`${btn} ${program.holding ? "bg-amber-400 text-black" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={() => put(p => ({ ...p, holding: !p.holding }))} title="S: show the standby screen (what is showing stays ready)">Standby</button>
         <button className={`${btn} ${program.black ? "bg-rose-600 text-white" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={() => put(p => ({ ...p, black: !p.black }))} title="B">Black</button>
         <button className={`${btn} ${program.clear ? "bg-amber-400 text-black" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={() => put(p => ({ ...p, clear: !p.clear }))} title="C">Clear</button>
