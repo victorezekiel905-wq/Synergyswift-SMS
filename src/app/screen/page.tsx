@@ -76,7 +76,7 @@ export default function ScreenPage() {
     try { localStorage.setItem(KEY, (j as any).key); } catch { /* */ }
     setKey((j as any).key);
     // Full screen straight away (the tap on Connect allows it).
-    if (!document.fullscreenElement) void document.documentElement.requestFullscreen().catch(() => undefined);
+    if (!isFull()) goFull();
   }
 
   if (!ready) return <div className="fixed inset-0 bg-black" />;
@@ -85,7 +85,7 @@ export default function ScreenPage() {
     <div className="fixed inset-0 grid place-items-center bg-slate-950 p-6 text-white">
       <form onSubmit={pair} className="w-full max-w-md space-y-5 text-center">
         <h1 className="text-3xl font-bold">Show the presentation here</h1>
-        <p className="text-slate-300">On the operator&apos;s console choose <b>Another screen</b>, then type the code it shows.</p>
+        <p className="text-slate-300">On the operator&apos;s console choose <b>IFB / TV over Wi-Fi</b>, then type the code it shows.</p>
         <input value={code} onChange={e => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))} placeholder="CODE" autoFocus
           className="w-full rounded-xl bg-white/10 px-4 py-4 text-center font-mono text-5xl font-bold tracking-[0.3em] placeholder:text-white/20 focus:outline-none focus:ring-2 focus:ring-brand-400" aria-label="Code" />
         <button disabled={busy || code.length !== 6} className="w-full rounded-xl bg-brand-600 py-4 text-2xl font-semibold disabled:opacity-40">{busy ? "Connecting…" : "Connect"}</button>
@@ -96,7 +96,7 @@ export default function ScreenPage() {
 
   return (
     <div className="fixed inset-0 grid place-items-center bg-black" style={{ cursor: cursor ? "default" : "none" }}
-      onClick={() => { if (!document.fullscreenElement) toggleFull(); }} onDoubleClick={toggleFull}>
+      onClick={() => { if (!isFull()) goFull(); }} onDoubleClick={toggleFull}>
       <div className="w-full" style={{ maxWidth: "calc(100vh * 16 / 9)" }}>
         <Stage program={program} streams={NO_STREAMS} school={school} />
       </div>
@@ -106,7 +106,15 @@ export default function ScreenPage() {
   );
 }
 
+// Board and TV browsers may have only the older webkit full screen, or none (then the board's own
+// full-screen or kiosk button is used): never let a missing one stop the page.
+const isFull = () => Boolean(document.fullscreenElement ?? (document as any).webkitFullscreenElement);
+function goFull() {
+  const el = document.documentElement as any;
+  try { const p = (el.requestFullscreen ?? el.webkitRequestFullscreen)?.call(el); p?.catch?.(() => undefined); } catch { /* not allowed */ }
+}
 function toggleFull() {
-  if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
-  else void document.documentElement.requestFullscreen().catch(() => undefined);
+  if (!isFull()) { goFull(); return; }
+  const d = document as any;
+  try { const p = (d.exitFullscreen ?? d.webkitExitFullscreen)?.call(d); p?.catch?.(() => undefined); } catch { /* */ }
 }

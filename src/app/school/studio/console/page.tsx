@@ -175,7 +175,11 @@ function Console() {
     } catch { /* not allowed or not supported: a normal window, dragged to the projector */ }
     out.current = window.open(url, `ss-studio-output-${key}`, features);
     if (!out.current) setMsg("The browser blocked the output window. Allow pop-ups for this site, then try again.");
-    else if (screens === 1) setMsg("Only one screen found: the projector is showing a copy of this screen, so the audience sees this console. Press Windows + P, choose Extend, then open the output window again. If Extend does not work (an IFP or a TV with its own browser), use Another screen instead.");
+    else if (screens === 1) {
+      // Mirrored or cast over Wi-Fi (an IFB or TV): Extend is not possible, so offer the board's own browser.
+      setMsg("Only one screen found: the board or projector is showing a copy of this screen, so the audience would see this console. If it is connected over Wi-Fi (an IFB or smart TV), Extend does not work: use the code below on the board's own browser instead. With a cable, press Windows + P, choose Extend, then open the output window again.");
+      void openScreen();
+    }
     else if (screens > 1) setMsg("Output is on the projector. If it is not full screen, click it once (or press F there).");
     else setMsg("Drag the output window to the projector, then click it once (or press F) for full screen.");
   }
@@ -287,10 +291,11 @@ function Console() {
         <button className={`${btn} bg-brand-600 text-white hover:bg-brand-500`} onClick={openOutput} title="On a projector or screen connected to this computer (extended)">Open output window</button>
         <span className="relative">
           <button className={`${btn} ${screen ? "bg-emerald-500 text-black" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={() => (screenOpen ? setScreenOpen(false) : void openScreen())}
-            title="An IFP, smart TV or another computer shows it over the internet">{screen ? `Another screen · ${screen.code}` : "Another screen (IFP / TV)"}</button>
+            title="For a board or TV on Wi-Fi: it opens the presentation in its own browser, no cable or Extend needed">{screen ? `IFB / TV · ${screen.code}` : "IFB / TV over Wi-Fi"}</button>
           {screenOpen ? (
             <div className="absolute left-0 top-full z-30 mt-2 w-80 space-y-3 rounded-lg bg-slate-900 p-4 text-sm shadow-2xl ring-1 ring-white/15">
-              <p className="font-semibold">Show on an IFP, smart TV or another computer</p>
+              <p className="font-semibold">Show on an IFB, smart TV or another computer</p>
+              <p className="text-[11px] text-slate-400">No cable or Extend needed. Stop casting this laptop to the board, so the board shows only the slides.</p>
               {screen ? (
                 <>
                   <ol className="list-decimal space-y-1 pl-4 text-xs text-slate-300">
