@@ -8,7 +8,7 @@
  * (requireCtx). Permissions inside a module are separate (roles).
  */
 
-export type ModuleGroup = "core" | "learning" | "exams" | "money" | "safety" | "engagement" | "presentation";
+export type ModuleGroup = "core" | "learning" | "exams" | "money" | "safety" | "engagement" | "presentation" | "marking";
 
 export const MODULE_GROUPS: { key: ModuleGroup; label: string; hint: string }[] = [
   { key: "core", label: "Core", hint: "Students, classes, results, attendance, timetable and the parent portal" },
@@ -18,7 +18,8 @@ export const MODULE_GROUPS: { key: ModuleGroup; label: string; hint: string }[] 
   { key: "safety", label: "Safety", hint: "Gate, pickup codes, buses, visitors, boarding and health" },
   { key: "engagement", label: "Engagement", hint: "Admissions CRM, broadcasts, elections, SEN, quality and AI" },
   // Sold on its own: not part of any plan, added to whichever plan the school has.
-  { key: "presentation", label: "Presentation studio", hint: "Slides, Bible, songs and phone cameras on the projector for assemblies, worship and events" }
+  { key: "presentation", label: "Presentation studio", hint: "Slides, Bible, songs and phone cameras on the projector for assemblies, worship and events" },
+  { key: "marking", label: "Script marking", hint: "Scan pen-and-paper scripts; AI marks objective and theory against the marking guide, the teacher checks, scores go to report cards" }
 ];
 
 export const MODULE_CATALOGUE = [
@@ -60,7 +61,8 @@ export const MODULE_CATALOGUE = [
   { key: "elections", label: "Elections & voting", group: "engagement" },
   { key: "sen", label: "SEN engagement", group: "engagement" },
   { key: "ai", label: "AI assistant", group: "engagement" },
-  { key: "studio", label: "Presentation & live studio (assemblies, worship, events)", group: "presentation" }
+  { key: "studio", label: "Presentation & live studio (assemblies, worship, events)", group: "presentation" },
+  { key: "marking", label: "Paper script marking (AI, objective and theory)", group: "marking" }
 ] as const satisfies readonly { key: string; label: string; group: ModuleGroup }[];
 
 export type ModuleKey = (typeof MODULE_CATALOGUE)[number]["key"];
@@ -79,7 +81,8 @@ export const DEFAULT_GROUP_PRICES: Record<ModuleGroup, number[]> = {
   money: [125_000, 265_000, 475_000, 840_000, 1_400_000],
   safety: [125_000, 265_000, 475_000, 840_000, 1_400_000],
   engagement: [100_000, 210_000, 375_000, 660_000, 1_100_000],
-  presentation: [60_000, 80_000, 100_000, 120_000, 150_000]
+  presentation: [60_000, 80_000, 100_000, 120_000, 150_000],
+  marking: [80_000, 150_000, 250_000, 400_000, 600_000]
 };
 
 export type PlanDef = { code: string; name: string; groups: ModuleGroup[]; prices: number[] | null; blurb: string };

@@ -162,6 +162,9 @@ async function service() {
 /** Refuses when the school doesn't have the AI module or has used this month's allowance. Never blocks when they can't be read. */
 async function checkAllowance(tenantId: string | null, userId: string | null, task: string) {
   if (!tenantId) return;
+  // Script marking is a module of its own with its own monthly allowance (scripts and guides read),
+  // whether or not the school has the AI assistant.
+  if (task.startsWith("marking_")) return checkMarkingAllowance(tenantId);
   let entry = seen.get(tenantId);
   if (!entry || Date.now() - entry.at > 60_000) {
     try {
@@ -225,6 +228,27 @@ async function checkAllowance(tenantId: string | null, userId: string | null, ta
   if (me.used >= share) {
     throw new AiUnavailable(`You've used your share of the school's AI for this month (${share} requests). It renews on the 1st; your school admin can ask for a bigger allowance.`, 429);
   }
+}
+
+/** Scripts (and guides) the marking module may read each month, per school (MARKING_MONTHLY_LIMIT, default 5000). */
+export const markingMonthlyLimit = () => (Number(process.env.MARKING_MONTHLY_LIMIT) > 0 ? Number(process.env.MARKING_MONTHLY_LIMIT) : 5000);
+const markingSeen = new Map<string, { used: number; off: boolean; at: number }>();
+async function checkMarkingAllowance(tenantId: string) {
+  let e = markingSeen.get(tenantId);
+  if (!e || Date.now() - e.at > 60_000) {
+    try {
+      const svc = await service();
+      const [{ count }, { data: t }] = await Promise.all([
+        svc.from("ai_usage").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId).like("task", "marking_%").eq("ok", true).gte("at", monthStart()),
+        svc.from("tenants").select("modules").eq("id", tenantId).maybeSingle()
+      ]);
+      e = { used: count ?? 0, off: (t as { modules?: Record<string, boolean> | null } | null)?.modules?.marking === false, at: Date.now() };
+      markingSeen.set(tenantId, e);
+    } catch { return; }
+  }
+  if (e.off) throw new AiUnavailable("Script marking isn't part of your school's plan. Your Synergy Swift account manager can add it.", 403);
+  if (e.used >= markingMonthlyLimit()) throw new AiUnavailable(`Your school has marked ${markingMonthlyLimit()} scripts this month, the monthly limit. It renews on the 1st; your Synergy Swift account manager can raise it.`, 429);
+  e.used++;
 }
 
 /** A person's share and use this month, for the school's AI page. */
@@ -366,8 +390,13 @@ async function callOpenAI(r: JsonRequest<z.ZodType>, p: ExtraProvider, jsonMode:
 let claude: Anthropic | null = null;
 async function callClaude(r: JsonRequest<z.ZodType>): Promise<{ raw: Raw; parsed: unknown }> {
   claude ??= new Anthropic();
-  const docs = (r.files ?? []).filter(f => f.mimeType === "application/pdf")
-    .map(f => ({ type: "document" as const, source: { type: "base64" as const, media_type: "application/pdf" as const, data: f.base64 } }));
+  // PDFs as documents; photos (scanned scripts) as images.
+  const IMAGE = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+  type Block = { type: "document"; source: { type: "base64"; media_type: "application/pdf"; data: string } }
+    | { type: "image"; source: { type: "base64"; media_type: "image/jpeg"; data: string } };
+  const docs = (r.files ?? []).flatMap((f): Block[] =>
+    f.mimeType === "application/pdf" ? [{ type: "document" as const, source: { type: "base64" as const, media_type: "application/pdf" as const, data: f.base64 } }]
+      : IMAGE.has(f.mimeType) ? [{ type: "image" as const, source: { type: "base64" as const, media_type: f.mimeType as "image/jpeg", data: f.base64 } }] : []);
   const turns = r.turns?.length ? r.turns : [{ role: "user" as const, text: r.prompt ?? "" }];
   const messages = turns.map((t, i) => ({
     role: t.role === "user" ? "user" as const : "assistant" as const,
