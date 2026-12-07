@@ -158,14 +158,20 @@ function Console() {
   async function openOutput() {
     const url = `/studio/output?key=${encodeURIComponent(key)}`;
     let features = "popup,width=1280,height=720";
-    // On a computer with a projector or second screen, put the window there (Chrome and Edge ask first).
+    let screens = -1;
+    // On a computer with a projector or second screen, put the window there, already full screen, so the
+    // audience sees only what is shown (Chrome and Edge ask once for permission to use the screens).
     try {
       const sd = await (window as any).getScreenDetails?.();
+      if (sd?.screens) screens = sd.screens.length;
       const other = sd?.screens?.find((s: any) => !s.isPrimary) ?? null;
-      if (other) features = `popup,left=${other.availLeft},top=${other.availTop},width=${other.availWidth},height=${other.availHeight}`;
+      if (other) features = `popup,fullscreen,left=${other.availLeft},top=${other.availTop},width=${other.availWidth},height=${other.availHeight}`;
     } catch { /* not allowed or not supported: a normal window, dragged to the projector */ }
     out.current = window.open(url, `ss-studio-output-${key}`, features);
     if (!out.current) setMsg("The browser blocked the output window. Allow pop-ups for this site, then try again.");
+    else if (screens === 1) setMsg("Only one screen found: the projector is showing a copy of this screen, so the audience sees this console. Press Windows + P, choose Extend, then open the output window again.");
+    else if (screens > 1) setMsg("Output is on the projector. If it is not full screen, click it once (or press F there).");
+    else setMsg("Drag the output window to the projector, then click it once (or press F) for full screen.");
   }
 
   async function save() {

@@ -43,18 +43,21 @@ export default function StudioOutput() {
     ch?.postMessage({ type: "hello" } satisfies OutputMessage);
     // New phones connect while the window is open: refresh the pictures now and then.
     const t = window.setInterval(() => { const x = bridge(); if (x) setStreams(prev => (sameStreams(prev, x.streams) ? prev : new Map(x.streams))); }, 1000);
-    const h = window.setTimeout(() => setHint(false), 6000);
+    const h = window.setTimeout(() => setHint(false), 2000);
     const key2 = (e: KeyboardEvent) => { if (e.key === "f" || e.key === "F") toggleFull(); };
     window.addEventListener("keydown", key2);
     return () => { ch?.close(); window.removeEventListener("message", onMsg); window.removeEventListener("keydown", key2); window.clearInterval(t); window.clearTimeout(h); };
   }, []);
 
+  // The audience sees only what the operator puts on: a black screen until then, and no words of ours.
+  const nothing = !program.slide && !program.split && !program.camera && !program.logo && !program.lowerThird && !program.ticker && !program.clear;
   return (
     <div className="fixed inset-0 grid place-items-center bg-black" onDoubleClick={toggleFull} onClick={() => { if (!document.fullscreenElement) toggleFull(); }} style={{ cursor: hint ? "default" : "none" }}>
-      <div className="w-full" style={{ maxWidth: "calc(100vh * 16 / 9)" }}>
-        <Stage program={program} streams={streams} school={school} videoKey={videoKey} />
-      </div>
-      {hint ? <div className="pointer-events-none fixed bottom-4 left-1/2 -translate-x-1/2 rounded-md bg-white/10 px-4 py-2 text-sm text-white/80">Click for full screen (or press F). Move this window to the projector first.</div> : null}
+      {nothing ? null : (
+        <div className="w-full" style={{ maxWidth: "calc(100vh * 16 / 9)" }}>
+          <Stage program={program} streams={streams} school={school} videoKey={videoKey} />
+        </div>
+      )}
     </div>
   );
 }

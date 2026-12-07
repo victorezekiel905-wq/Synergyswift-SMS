@@ -10,7 +10,7 @@ import { DEFAULT_THEME, PANEL_NAMES, videoEmbed, type Program, type Slide } from
 
 export type Streams = Map<string, MediaStream>;
 
-export function CamVideo({ stream, muted = true, fit = "cover", className = "" }: { stream: MediaStream | null | undefined; muted?: boolean; fit?: "cover" | "contain"; className?: string }) {
+export function CamVideo({ stream, muted = true, fit = "cover", label = true, className = "" }: { stream: MediaStream | null | undefined; muted?: boolean; fit?: "cover" | "contain"; label?: boolean; className?: string }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const v = ref.current;
@@ -32,7 +32,7 @@ export function CamVideo({ stream, muted = true, fit = "cover", className = "" }
   }, [stream]);
   return stream
     ? <video ref={ref} autoPlay playsInline muted={muted} className={`h-full w-full bg-black ${fit === "contain" ? "object-contain" : "object-cover"} ${className}`} />
-    : <div className={`grid h-full w-full place-items-center bg-slate-900 text-[2.2cqw] text-slate-400 ${className}`}>Camera not connected</div>;
+    : label ? <div className={`grid h-full w-full place-items-center bg-slate-900 text-[2.2cqw] text-slate-400 ${className}`}>Camera not connected</div> : <div className={`h-full w-full bg-black ${className}`} />;
 }
 
 /** A video file. If the browser will not start it with sound (often the case for a second video on a
@@ -54,7 +54,7 @@ const fit = (chars: number, base: number) => base * Math.max(0.42, Math.min(1, M
 function SlideBody({ slide, streams, monitor, videoKey, k = 1, panel = false }: { slide: Slide; streams: Streams; monitor?: boolean; videoKey?: number; k?: number; panel?: boolean }) {
   if (slide.kind === "image") return <img src={slide.url} alt={slide.title ?? ""} className="absolute inset-0 h-full w-full object-contain" />;
   // In a narrow split-screen panel the whole camera picture shows (not just its middle strip).
-  if (slide.kind === "camera") return <div className="absolute inset-0"><CamVideo stream={streams.get(slide.cameraId)} fit={panel ? "contain" : "cover"} /></div>;
+  if (slide.kind === "camera") return <div className="absolute inset-0"><CamVideo stream={streams.get(slide.cameraId)} fit={panel ? "contain" : "cover"} label={monitor} /></div>;
   if (slide.kind === "video") {
     if (monitor) return <div className="absolute inset-0 grid place-items-center bg-black text-[3cqw] text-white/80">▶ {slide.title || "Video"}</div>;
     const v = videoEmbed(slide.url);
@@ -99,9 +99,9 @@ export function Stage({ program, streams, school, monitor = false, videoKey, cla
   return (
     <div className={`relative aspect-video w-full select-none overflow-hidden ${className}`} style={style}>
       {/* A camera behind, beside or under the slide. */}
-      {hasCam && layout === "full" ? <div className="absolute inset-0"><CamVideo stream={cam} /></div> : null}
-      {hasCam && layout === "lower" ? <div className="absolute inset-0"><CamVideo stream={cam} /></div> : null}
-      {hasCam && layout === "split" ? <div className="absolute inset-y-0 left-0 w-1/2"><CamVideo stream={cam} /></div> : null}
+      {hasCam && layout === "full" ? <div className="absolute inset-0"><CamVideo stream={cam} label={monitor} /></div> : null}
+      {hasCam && layout === "lower" ? <div className="absolute inset-0"><CamVideo stream={cam} label={monitor} /></div> : null}
+      {hasCam && layout === "split" ? <div className="absolute inset-y-0 left-0 w-1/2"><CamVideo stream={cam} label={monitor} /></div> : null}
 
       {showSlide && slide ? (
         layout === "lower" ? (
@@ -136,7 +136,7 @@ export function Stage({ program, streams, school, monitor = false, videoKey, cla
         </div>
       ) : null}
 
-      {hasCam && layout === "pip" ? <div className="absolute bottom-[3cqw] right-[3cqw] aspect-video w-[30%] overflow-hidden rounded-[0.8cqw] shadow-2xl ring-2 ring-white/70"><CamVideo stream={cam} /></div> : null}
+      {hasCam && layout === "pip" ? <div className="absolute bottom-[3cqw] right-[3cqw] aspect-video w-[30%] overflow-hidden rounded-[0.8cqw] shadow-2xl ring-2 ring-white/70"><CamVideo stream={cam} label={monitor} /></div> : null}
 
       {program.lowerThird ? (
         <div className="absolute bottom-[8cqw] left-[4cqw] max-w-[70%] text-left">
