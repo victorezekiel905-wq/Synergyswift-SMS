@@ -28,10 +28,10 @@ export default function MarkingPage() {
   return (
     <Page>
       <PageHeader eyebrow="Pen-and-paper exams and tests" title="Script marking"
-        subtitle="Upload the marking guide once, then scan each student's script. The AI marks objective and theory, fairly and not too strictly, even when answers are out of order, and gives every question's score, why, and what the student should have written. You check each script, then send the scores to the report card."
+        subtitle="Upload the marking guide, then scan the scripts with your phone (several at once). Each script gets its score and a comment, with every question's mark, why, and what the student should have written. Objective and theory, marked fairly, even when answers are out of order. Choosing a class is optional."
         actions={<button className="btn btn-primary" onClick={() => setOpen(true)}>New marking</button>} />
       {loading && !data ? <Loading /> : error ? <Alert>{error}</Alert> : !data?.batches.length ? (
-        <Empty>No marking yet. Choose <b>New marking</b> for a paper and class.</Empty>
+        <Empty>No marking yet. Choose <b>New marking</b>, upload the marking guide, and start scanning.</Empty>
       ) : (
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="w-full text-sm">
@@ -76,7 +76,8 @@ function NewBatch({ open, onClose }: { open: boolean; onClose: () => void }) {
     e.preventDefault();
     setBusy(true); setErr(null);
     const body = Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v || null]));
-    const r = await send<{ id: string }>("/api/marking", { ...body, title: f.title.trim() || (exams ?? []).find(x => x.id === f.exam_id)?.title || "" });
+    const title = f.title.trim() || (exams ?? []).find(x => x.id === f.exam_id)?.title || `Marking ${new Date().toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}`;
+    const r = await send<{ id: string }>("/api/marking", { ...body, title });
     setBusy(false);
     if (!r.ok) { setErr(r.error ?? "Could not create it."); return; }
     router.push(`/school/marking/${r.data.id}`);
@@ -92,9 +93,12 @@ function NewBatch({ open, onClose }: { open: boolean; onClose: () => void }) {
             </select>
           </Field>
         ) : null}
-        <Field label="Title"><input className="input" value={f.title} onChange={e => set("title", e.target.value)} placeholder="e.g. First Term Examination: Basic Science" required={!f.exam_id} maxLength={160} /></Field>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Class" hint="Its students are listed for the scripts"><select className="input" value={f.class_group_id} onChange={e => set("class_group_id", e.target.value)}>
+        <Field label="Title (optional)"><input className="input" value={f.title} onChange={e => set("title", e.target.value)} placeholder="e.g. JSS2 Basic Science test" maxLength={160} /></Field>
+        <details className="rounded-lg border border-slate-200 p-3" open={!!f.exam_id}>
+        <summary className="cursor-pointer text-sm font-medium text-slate-700">Class and report card (optional)</summary>
+        <p className="mt-1 text-xs text-slate-500">Leave these out to just mark scripts. With a class, each scanned script is matched to the student by the name written on it, and the scores can go to the report card.</p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <Field label="Class" hint="Its students are listed, and scripts matched to them by name"><select className="input" value={f.class_group_id} onChange={e => set("class_group_id", e.target.value)}>
             <option value="">{f.exam_id ? "As on the exam" : "Choose…"}</option>{(structure?.class_groups ?? []).map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></Field>
           <Field label="Subject"><select className="input" value={f.subject_id} onChange={e => set("subject_id", e.target.value)}>
             <option value="">{f.exam_id ? "As on the exam" : "Choose…"}</option>{(structure?.subjects ?? []).map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></Field>
@@ -103,6 +107,7 @@ function NewBatch({ open, onClose }: { open: boolean; onClose: () => void }) {
           <Field label="Counts as (report-card part)"><select className="input" value={f.component_id} onChange={e => set("component_id", e.target.value)}>
             <option value="">{f.exam_id ? "As on the exam" : "Choose later"}</option>{parts.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
         </div>
+        </details>
         <Field label="How strictly to mark theory">
           <div className="space-y-1">{STRICTNESS.map(s => (
             <label key={s.id} className="flex items-start gap-2 text-sm"><input type="radio" name="strict" checked={f.strictness === s.id} onChange={() => set("strictness", s.id)} className="mt-1" />

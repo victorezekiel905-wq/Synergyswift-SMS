@@ -351,5 +351,23 @@ export function guideFromAi(ai: z.infer<typeof AiGuideSchema>): Guide {
   return { items: items.slice(0, 300), theory_best: best, notes: ai.notes.slice(0, 4000) };
 }
 
+const nameWords = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").split(" ").filter(t => t.length > 1);
+
+/**
+ * The class's student whose name was written on the script, or null when it is not clear: at least two of
+ * the student's names must appear (in any order), and only one student may fit best. A wrong link would
+ * put one student's score on another's report card, so anything doubtful is left for the teacher.
+ */
+export function matchStudent(seen: string, students: { id: string; name: string }[]): string | null {
+  const w = new Set(nameWords(seen));
+  if (w.size < 2) return null;
+  const hits = students
+    .map(s => { const t = [...new Set(nameWords(s.name))]; return { id: s.id, common: t.filter(x => w.has(x)).length }; })
+    .filter(h => h.common >= 2)
+    .sort((a, b) => b.common - a.common);
+  if (!hits.length || (hits[1] && hits[1].common === hits[0].common)) return null;
+  return hits[0].id;
+}
+
 /** A score out of `max` as the score sheet's part (e.g. 34/50 as an exam out of 60 -> 40.8). */
 export const scaleTo = (score: number, max: number, partMax: number) => (max > 0 ? Math.round((score / max) * partMax * 100) / 100 : 0);

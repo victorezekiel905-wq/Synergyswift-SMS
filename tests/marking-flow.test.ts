@@ -255,7 +255,6 @@ describe("marking, end to end", () => {
     expect((await upload(id, { student_id: ADA }, aiScript([], []), [{ name: "x.heic", bytes: new Uint8Array([0, 0, 0, 24, 0x66, 0x74]) }])).body.error).toContain("use photos");
     expect((await upload(id, { student_id: ADA }, aiScript([], []), [])).body.error).toContain("add the scanned pages");
     expect((await upload(id, { student_id: "90000000-0000-4000-8000-000000000009" }, aiScript([], []))).status).toBe(404);
-    expect((await upload(id, {}, aiScript([], []))).body.error).toContain("choose the student");
     const many = Array.from({ length: 17 }, (_, i) => ({ name: `p${i}.jpg`, bytes: JPEG }));
     expect((await upload(id, { student_id: ADA }, aiScript([], []), many)).body.error).toContain("at most 16");
     const big = new Uint8Array(6 * 1024 * 1024); big.set(JPEG);
@@ -270,6 +269,38 @@ describe("marking, end to end", () => {
     await batch.PATCH(json(`/api/marking/${id}`, { component_id: null }, "PATCH"), params(id));
     await scriptsRoute.POST(json(`/api/marking/${id}/scripts`, { action: "save", script_id: a.body.script.id, checked: true, items: [] }), params(id));
     expect((await (await sendRoute.POST(json(`/api/marking/${id}/send`, {}), params(id))).json()).error).toContain("report-card part");
+  });
+
+  it("quick scan: no student chosen; named from the paper and matched to the class only when clear", async () => {
+    const id = await newBatch();
+    await readGuide(id, GUIDE);
+    const named = (who: string) => ({ ...aiScript([["1", "B"]], [{ n: "1", score: 7 }]), student_name: who });
+    // "Test Ada" in any order -> Ada; one photo, one script.
+    const a = await upload(id, { label: "Scan 1 (10:00)" }, named("TEST, Ada"), [{ name: "p.jpg", bytes: JPEG }]);
+    expect(a.status).toBe(200);
+    expect(a.body.script).toMatchObject({ student_id: ADA, status: "marked", score: 8, pages: 1 });
+    // The same name again: Ada already has a script, so this one stays unlinked (the teacher decides).
+    const again = await upload(id, { label: "Scan 2 (10:00)" }, named("Ada Test"));
+    expect(again.body.script).toMatchObject({ student_id: null, student_name: "Ada Test" });
+    // No readable name: called by its scan label; one name alone is not enough to link.
+    expect((await upload(id, { label: "Scan 3 (10:00)" }, named(""))).body.script).toMatchObject({ student_id: null, student_name: "Scan 3 (10:00)" });
+    expect((await upload(id, { label: "Scan 4" }, named("Bayo"))).body.script).toMatchObject({ student_id: null, student_name: "Bayo" });
+    // A name typed by the teacher is kept, never swapped for a match.
+    expect((await upload(id, { student_name: "Visitor" }, named("Chi Test"))).body.script).toMatchObject({ student_id: null, student_name: "Visitor" });
+    // A failed quick scan keeps its label and can be marked again.
+    const failed = await upload(id, { label: "Scan 6" }, new Error("AI down"));
+    expect(failed.body.script).toMatchObject({ status: "failed", student_name: null });
+    gen.mockResolvedValueOnce(named("Chi Test"));
+    const re = await scriptsRoute.POST(json(`/api/marking/${id}/scripts`, { action: "remark", script_id: failed.body.script.id }), params(id));
+    expect((await re.json()).script).toMatchObject({ status: "marked", student_id: CHI });
+    // Without a class nothing is linked; scripts are named from the paper.
+    const r = await batches.POST(json("/api/marking", { title: "Quick" }));
+    const loose = (await r.json()).id;
+    await readGuide(loose, GUIDE);
+    expect((await upload(loose, {}, named("Bayo Test"))).body.script).toMatchObject({ student_id: null, student_name: "Bayo Test", score: 8 });
+    const all = await (await batch.GET(json(`/api/marking/${loose}`, {}), params(loose))).json();
+    expect(all.students).toEqual([]);
+    expect(all.scripts).toHaveLength(1);
   });
 
   it("pages open through a short-lived link; deleting a script or the batch removes its pages", async () => {

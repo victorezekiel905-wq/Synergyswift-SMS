@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   GuideSchema, applyEdits, clampScore, countedTheory, guideFromAi, guideFromExam, keyLetter, markObjective, markingSystem, maxScore,
-  normN, objectiveItem, scaleTo, scriptFromAi, totalScript, guidePrompt, type Guide, type GuideItem, type ScriptItem
+  matchStudent, normN, objectiveItem, scaleTo, scriptFromAi, totalScript, guidePrompt, type Guide, type GuideItem, type ScriptItem
 } from "../src/lib/marking/marking";
 import { fitSize, levels, stretchLevels } from "../src/lib/marking/enhance";
 import { modulesInGroups, planModules, DEFAULT_PLANS, MODULE_GROUPS } from "../src/lib/saas";
@@ -270,5 +270,25 @@ describe("a module of its own", () => {
     const sec = NAV.find(s => s.id === "marking");
     expect(sec?.title).toBe("Marking");
     expect(sec?.links.every(l => l.module === "marking")).toBe(true);
+  });
+});
+
+describe("a quick scan is matched to the student written on it", () => {
+  const cls = [{ id: "a", name: "Ada Obi" }, { id: "b", name: "Bayo Obi" }, { id: "c", name: "Chinedu Ada Eze" }, { id: "d", name: "Ngozi Okafor" }, { id: "e", name: "Ngozi Okafor" }];
+  it("needs two of the student's names, in any order, case and accents ignored", () => {
+    expect(matchStudent("Ada Obi", cls)).toBe("a");
+    expect(matchStudent("OBI, ADA", cls)).toBe("a");
+    expect(matchStudent("Name: Bayo Obi  JSS2", cls)).toBe("b");
+    expect(matchStudent("Chinedu Eze", cls)).toBe("c");
+    expect(matchStudent("Adá Obí", cls)).toBe("a");
+  });
+  it("leaves anything doubtful for the teacher", () => {
+    expect(matchStudent("Obi", cls)).toBe(null);
+    expect(matchStudent("", cls)).toBe(null);
+    expect(matchStudent("Emeka Obi", cls)).toBe(null);
+    expect(matchStudent("Ngozi Okafor", cls)).toBe(null); // two students share the name
+  });
+  it("prefers the student whose names fit best", () => {
+    expect(matchStudent("Chinedu Ada Eze", cls)).toBe("c");
   });
 });

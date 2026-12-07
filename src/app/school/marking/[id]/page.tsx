@@ -216,6 +216,131 @@ async function shrink(f: File): Promise<File> {
   } catch { return f; }
 }
 
+type Job = { key: string; label: string; files: File[]; state: "waiting" | "marking" | "done" | "failed"; scriptId?: string; error?: string };
+
+/**
+ * Scanning without choosing students: photos from the phone camera (one after another) or several picked at
+ * once, then marked together, three at a time. Each photo is one student's script, or all of them are the pages
+ * of one script. The name written on each script names it (and links it to the class's student when clear).
+ */
+function QuickScan({ batch, students, scripts, reload, openScript }: { batch: Batch; students: Student[]; scripts: Script[]; reload: () => void; openScript: (id: string) => void }) {
+  const [tray, setTray] = useState<{ id: number; file: File; url: string }[]>([]);
+  const [oneStudent, setOneStudent] = useState(false);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const counter = useRef(0);
+  const running = jobs.some(j => j.state === "waiting" || j.state === "marking");
+
+  function add(list: FileList | null) {
+    if (!list?.length) return;
+    setErr(null);
+    const room = 40 - tray.length;
+    if (list.length > room) setErr("Up to 40 photos at a time: mark these, then scan more.");
+    const more = Array.from(list).slice(0, Math.max(0, room)).map(f => ({ id: ++counter.current, file: f, url: f.type.startsWith("image/") ? URL.createObjectURL(f) : "" }));
+    setTray(t => [...t, ...more]);
+  }
+  function drop(id: number) {
+    setTray(t => { const x = t.find(y => y.id === id); if (x?.url) URL.revokeObjectURL(x.url); return t.filter(y => y.id !== id); });
+  }
+  const patch = (key: string, p: Partial<Job>) => setJobs(js => js.map(j => (j.key === key ? { ...j, ...p } : j)));
+
+  async function run(job: Job) {
+    patch(job.key, { state: "marking" });
+    const fd = new FormData();
+    fd.append("label", job.label);
+    for (const f of job.files) fd.append("file", await shrink(f));
+    const r = await fetch(`/api/marking/${batch.id}/scripts`, { method: "POST", body: fd }).catch(() => null);
+    const j: any = r ? await r.json().catch(() => null) : null;
+    if (r?.ok && j?.script?.id) patch(job.key, j.error ? { state: "failed", scriptId: j.script.id, error: `Not marked: ${j.error}` } : { state: "done", scriptId: j.script.id });
+    else if ((!r || r.status >= 500) && !j?.error) patch(job.key, { state: "failed", error: "The connection was cut. It may still be marking: look for it in the list below in a minute; if it is not there, scan it again." });
+    else patch(job.key, { state: "failed", error: j?.error ?? "Could not upload. Check the internet connection and try again." });
+    reload();
+  }
+
+  async function start() {
+    if (!tray.length) return;
+    if (oneStudent && tray.length > 16) { setErr("One script can have up to 16 pages."); return; }
+    setErr(null);
+    const time = new Date().toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    const groups = oneStudent ? [tray.map(t => t.file)] : tray.map(t => [t.file]);
+    const base = jobs.length;
+    const fresh: Job[] = groups.map((files, i) => ({ key: `${Date.now()}-${i}`, label: `Scan ${base + i + 1} (${time})`, files, state: "waiting" }));
+    tray.forEach(t => { if (t.url) URL.revokeObjectURL(t.url); });
+    setTray([]);
+    setJobs(js => [...js, ...fresh]);
+    let next = 0;
+    const worker = async () => { while (next < fresh.length) await run(fresh[next++]); };
+    await Promise.all([worker(), worker(), worker()]);
+  }
+
+  const nameOf = (s: Script | undefined, job: Job) =>
+    s ? (students.find(st => st.id === s.student_id)?.name ?? s.student_name ?? job.label) : job.label;
+
+  return (
+    <div className="mt-4 rounded-xl border-2 border-dashed border-brand-200 bg-brand-50/40 p-4">
+      <h3 className="font-semibold">Scan scripts</h3>
+      <p className="mt-1 text-sm text-slate-600">Take a photo of each script with your phone (flat, in good light, the whole page in view), or pick several photos at once, then press <b>Mark</b>. Each one gets its score and a comment. The student&apos;s name is read from the paper.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <label className="btn btn-primary cursor-pointer">📷 Take photo
+          <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={e => { add(e.target.files); e.target.value = ""; }} />
+        </label>
+        <label className="btn btn-outline cursor-pointer">Choose photos / PDF
+          <input type="file" multiple accept="image/*,application/pdf" className="sr-only" onChange={e => { add(e.target.files); e.target.value = ""; }} />
+        </label>
+      </div>
+      <div className="mt-3 space-y-1 text-sm">
+        <label className="flex items-start gap-2"><input type="radio" className="mt-1" checked={!oneStudent} onChange={() => setOneStudent(false)} />
+          <span><b>Each photo is a different student&apos;s script</b> <span className="text-slate-500">(one page each; e.g. 5 photos = 5 students)</span></span></label>
+        <label className="flex items-start gap-2"><input type="radio" className="mt-1" checked={oneStudent} onChange={() => setOneStudent(true)} />
+          <span><b>These photos are the pages of one student&apos;s script</b> <span className="text-slate-500">(in order; then scan the next student)</span></span></label>
+      </div>
+      {tray.length ? (
+        <div className="mt-3">
+          <div className="flex flex-wrap gap-2">
+            {tray.map((t, i) => (
+              <div key={t.id} className="relative h-24 w-20 overflow-hidden rounded border border-slate-300 bg-white">
+                {t.url ? <img src={t.url} alt={`Photo ${i + 1}`} className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center p-1 text-center text-xs">{t.file.name}</div>}
+                <span className="absolute left-0 top-0 bg-black/60 px-1 text-xs text-white">{i + 1}</span>
+                <button className="absolute right-0 top-0 bg-white/90 px-1 text-xs text-rose-600" onClick={() => drop(t.id)} aria-label={`Remove photo ${i + 1}`}>✕</button>
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button className="btn btn-primary" onClick={() => void start()}>
+              {oneStudent ? `Mark as one script (${tray.length} page${tray.length === 1 ? "" : "s"})` : `Mark ${tray.length} script${tray.length === 1 ? "" : "s"}`}</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => { tray.forEach(t => { if (t.url) URL.revokeObjectURL(t.url); }); setTray([]); }}>Clear</button>
+          </div>
+        </div>
+      ) : null}
+      {err ? <div className="mt-2"><Alert>{err}</Alert></div> : null}
+      {jobs.length ? (
+        <div className="mt-4 space-y-2">
+          <div className="text-sm font-medium text-slate-700">{running ? "Marking… you can keep scanning." : "Marked:"}</div>
+          {[...jobs].reverse().map(job => {
+            const s = scripts.find(x => x.id === job.scriptId);
+            const marked = s && (s.status === "marked" || s.status === "checked");
+            return (
+              <div key={job.key} className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-slate-200 bg-white p-3">
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">{nameOf(s, job)}{s && !s.student_id && students.length ? <span className="ml-2 text-xs font-normal text-amber-700">not matched to a student yet</span> : null}</div>
+                  {job.state === "waiting" ? <div className="text-sm text-slate-500">Waiting…</div>
+                    : job.state === "marking" ? <div className="text-sm text-brand-700">Marking… (up to a minute)</div>
+                    : marked ? <>
+                      <div className="text-sm"><b className="text-base">{fmt(s.score)}</b> / {fmt(s.max_score)} <span className="text-xs text-slate-500">({s.max_score ? Math.round((Number(s.score) / Number(s.max_score)) * 100) : 0}%)</span></div>
+                      {s.result?.overall ? <div className="mt-1 text-sm text-slate-600">{s.result.overall}</div> : null}
+                    </>
+                    : <div className="text-sm text-rose-600">{job.error ?? s?.error ?? "Not marked."}</div>}
+                </div>
+                {marked ? <button className="btn btn-outline btn-sm" onClick={() => openScript(s.id)}>Each question’s marks</button> : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function ScriptsStep({ data, reload }: { data: Data; reload: () => void }) {
   const { batch, students, scripts } = data;
   const [working, setWorking] = useState<Record<string, string>>({});
@@ -281,7 +406,8 @@ function ScriptsStep({ data, reload }: { data: Data; reload: () => void }) {
         : s.status === "failed" ? <Badge tone="red">Not marked</Badge>
         : s.status === "new" ? <Badge tone="slate">Waiting</Badge>
         : <span><b>{fmt(s.score)}</b> / {fmt(s.max_score)} <span className="text-xs text-slate-500">({s.max_score ? Math.round((Number(s.score) / Number(s.max_score)) * 100) : 0}%)</span> {s.status === "checked" ? <Badge tone="green">Checked</Badge> : <Badge tone="amber">To check</Badge>}</span>}
-        {errs[key] || (s?.status === "failed" && s.error) ? <div className="mt-1 text-xs text-rose-600">{errs[key] ?? s?.error}</div> : null}
+        {s?.result?.overall && (s.status === "marked" || s.status === "checked") && !working[key] ? <div className="mt-1 max-w-xl text-xs text-slate-500">{s.result.overall}</div> : null}
+        {errs[key] || (s?.status === "failed" && s.error) ?<div className="mt-1 text-xs text-rose-600">{errs[key] ?? s?.error}</div> : null}
       </td>
       <td className="px-3 py-2 text-right whitespace-nowrap">
         {s && (s.status === "marked" || s.status === "checked") ? <button className="btn btn-primary btn-sm" onClick={() => setOpenId(s.id)}>{s.status === "checked" ? "View" : "Check"}</button> : null}{" "}
@@ -299,13 +425,14 @@ function ScriptsStep({ data, reload }: { data: Data; reload: () => void }) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-lg font-semibold">2. Scripts</h2>
         <div className="flex flex-wrap gap-1 text-sm">
-          {([["all", `All (${students.length})`], ["todo", `Not marked (${count.todo})`], ["check", `To check (${count.check})`], ["done", `Checked (${count.done})`]] as const).map(([k, l]) => (
+          {([["all", `All (${students.length + others.length})`], ["todo", `Not marked (${count.todo})`], ["check", `To check (${count.check})`], ["done", `Checked (${count.done})`]] as const).map(([k, l]) => (
             <button key={k} className={`btn btn-sm ${filter === k ? "btn-primary" : "btn-outline"}`} onClick={() => setFilter(k)}>{l}</button>
           ))}
         </div>
       </div>
-      <p className="mt-1 text-sm text-slate-600">For each student, take a clear photo of every page (flat, in good light, whole page in view) or upload one PDF. Several students can be marking at once. Open each marked script to check it.</p>
-      {!students.length ? <p className="mt-3 text-sm text-amber-700">{batch.class_group_id ? "No students in this class." : "Set the class in Settings to list its students,"} or add scripts by name below.</p> : null}
+      <QuickScan batch={batch} students={students} scripts={scripts} reload={reload} openScript={setOpenId} />
+      <p className="mt-4 text-sm text-slate-600">All scripts{students.length ? " (or scan a particular student's script from their row)" : ""}. Open a marked script to see each question&apos;s mark, why, and what was expected, and correct anything.</p>
+      {!students.length && batch.class_group_id ? <p className="mt-1 text-sm text-amber-700">No students in this class.</p> : null}
       <div className="mt-3 overflow-x-auto">
         <table className="w-full text-sm">
           <tbody>

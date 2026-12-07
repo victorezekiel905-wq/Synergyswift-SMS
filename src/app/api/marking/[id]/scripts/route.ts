@@ -3,7 +3,7 @@ import { z } from "zod/v4";
 import { requireCtx, ROLES, jsonError, readJson } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/service";
 import { AiUnavailable, AiDeclined } from "@/lib/ai";
-import { applyEdits } from "@/lib/marking/marking";
+import { applyEdits, matchStudent } from "@/lib/marking/marking";
 import { BUCKET, loadBatch, markWithAi, pagesAsFiles, readPages, storePages, type Batch } from "@/lib/marking/server";
 
 export const dynamic = "force-dynamic";
@@ -16,17 +16,44 @@ async function subjectOf(sb: any, batch: Batch) {
   return batch.subject_id ? ((await sb.from("subjects").select("name").eq("id", batch.subject_id).maybeSingle()).data?.name ?? null) : null;
 }
 
-/** Marks a script from its stored pages and saves the marks (or why it could not be marked). */
-async function mark(ctx: any, batch: Batch, script: { id: string; pages: string[] }) {
+/** The class's student named on the script, when the name fits one student clearly and they have no script here yet. */
+async function findStudent(ctx: any, batch: Batch, batchId: string, seen: string): Promise<string | null> {
+  if (!batch.class_group_id || !seen.trim()) return null;
+  const { data: studs } = await ctx.sb.from("students").select("id,first_name,last_name,other_names")
+    .eq("tenant_id", ctx.tenant.id).eq("class_group_id", batch.class_group_id).eq("status", "active").limit(400);
+  const sid = matchStudent(seen, (studs ?? []).map((s: any) => ({ id: s.id, name: [s.first_name, s.other_names, s.last_name].filter(Boolean).join(" ") })));
+  if (!sid) return null;
+  const { data: dup } = await ctx.sb.from("marking_scripts").select("id").eq("batch_id", batchId).eq("student_id", sid).maybeSingle();
+  return dup ? null : sid;
+}
+
+/**
+ * Marks a script from its stored pages and saves the marks (or why it could not be marked). A script scanned
+ * without choosing the student takes the name written on it, and is linked to that student of the class when
+ * the name fits one clearly (the teacher can change it when checking).
+ */
+async function mark(ctx: any, batch: Batch, batchId: string, script: { id: string; pages: string[]; student_id?: string | null; student_name?: string | null }, label?: string | null) {
   const svc = createServiceClient();
   const now = new Date().toISOString();
   try {
     const files = await pagesAsFiles(svc, script.pages);
     const m = await markWithAi(batch, files, await subjectOf(ctx.sb, batch));
-    const { data, error } = await ctx.sb.from("marking_scripts").update({
-      status: "marked", result: m.result, score: m.score, max_score: m.max_score, error: null, marked_at: now, updated_at: now, checked_by: null
+    const seen = (m.name_seen ?? "").trim().slice(0, 160);
+    // Only a quick scan (no student chosen, no name typed) is named and linked from the paper.
+    const quick = !script.student_id && !script.student_name;
+    const named = quick ? { student_name: seen || label || null } : {};
+    let { data, error } = await ctx.sb.from("marking_scripts").update({
+      status: "marked", result: m.result, score: m.score, max_score: m.max_score, error: null, marked_at: now, updated_at: now, checked_by: null, ...named
     }).eq("id", script.id).select(COLS).single();
     if (error) throw new Error(error.message);
+    if (quick && seen) {
+      const sid = await findStudent(ctx, batch, batchId, seen).catch(() => null);
+      // A separate step: if another scan of the same student got there first, this one just stays unlinked.
+      if (sid) {
+        const linked = await ctx.sb.from("marking_scripts").update({ student_id: sid }).eq("id", script.id).select(COLS).single();
+        if (!linked.error && linked.data) data = linked.data;
+      }
+    }
     return { script: out(data), name_seen: m.name_seen };
   } catch (e) {
     const msg = e instanceof AiUnavailable || e instanceof AiDeclined || e instanceof Error ? e.message : "The script could not be marked just now. Try again.";
@@ -49,7 +76,8 @@ const Json = z.discriminatedUnion("action", [
 
 /**
  * A script:
- *  - a form (student_id or student_name, script_id to replace pages, file × pages): saves the pages and marks it;
+ *  - a form (student_id or student_name, script_id to replace pages, or none of them for a quick scan named from
+ *    the paper; file × pages): saves the pages and marks it;
  *  - JSON remark { script_id }: marks it again from its pages;
  *  - JSON save { script_id, items, overall, checked }: the teacher's changes (totals are worked out here).
  */
@@ -70,7 +98,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
     if (b.action === "remark") {
       if (!batch.guide.items.length) return jsonError("add the marking guide first");
       if (!s.pages?.length) return jsonError("this script has no pages; upload them again");
-      return NextResponse.json(await mark(ctx, batch, s));
+      return NextResponse.json(await mark(ctx, batch, id, s));
     }
     if (!s.result) return jsonError("this script has not been marked yet");
     if (b.student_id) {
@@ -97,7 +125,8 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
   const studentId = String(form.get("student_id") ?? "").trim() || null;
   const studentName = String(form.get("student_name") ?? "").trim().slice(0, 160) || null;
   const scriptId = String(form.get("script_id") ?? "").trim() || null;
-  if (!studentId && !studentName && !scriptId) return jsonError("choose the student (or type their name)");
+  // No student chosen (quick scan): the name written on the script is used; `label` names it if none can be read.
+  const label = String(form.get("label") ?? "").trim().slice(0, 160) || null;
   const { pages, error: pe } = await readPages(form.getAll("file").filter((f): f is File => f instanceof File));
   if (pe) return jsonError(pe);
   if (studentId) {
@@ -119,7 +148,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ id: stri
   try { paths = await storePages(createServiceClient(), ctx.tenant.id, id, row.id, pages, row.pages ?? []); }
   catch (e) { return jsonError((e as Error).message, 500); }
   await ctx.sb.from("marking_scripts").update({ pages: paths, status: "new", error: null, updated_at: new Date().toISOString() }).eq("id", row.id);
-  return NextResponse.json(await mark(ctx, batch, { id: row.id, pages: paths }));
+  return NextResponse.json(await mark(ctx, batch, id, { ...row, pages: paths }, label));
 }
 
 /** Removes a script and its scanned pages. */
