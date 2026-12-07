@@ -49,15 +49,13 @@ export default function StudioOutput() {
     return () => { ch?.close(); window.removeEventListener("message", onMsg); window.removeEventListener("keydown", key2); window.clearInterval(t); window.clearTimeout(h); };
   }, []);
 
-  // The audience sees only what the operator puts on: a black screen until then, and no words of ours.
-  const nothing = !program.slide && !program.split && !program.camera && !program.logo && !program.lowerThird && !program.ticker && !program.clear;
+  // The audience sees only what the operator puts on: the chosen standby screen (black unless one is
+  // chosen) until then, and no words of ours.
   return (
     <div className="fixed inset-0 grid place-items-center bg-black" onDoubleClick={toggleFull} onClick={() => { if (!document.fullscreenElement) toggleFull(); }} style={{ cursor: hint ? "default" : "none" }}>
-      {nothing ? null : (
-        <div className="w-full" style={{ maxWidth: "calc(100vh * 16 / 9)" }}>
-          <Stage program={program} streams={streams} school={school} videoKey={videoKey} />
-        </div>
-      )}
+      <div className="w-full" style={{ maxWidth: "calc(100vh * 16 / 9)" }}>
+        <Stage program={program} streams={streams} school={school} videoKey={videoKey} />
+      </div>
     </div>
   );
 }

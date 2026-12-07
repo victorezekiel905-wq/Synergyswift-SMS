@@ -9,7 +9,8 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { useRouter, useSearchParams } from "next/navigation";
 import QRCode from "qrcode";
 import { useApi } from "@/components/ui";
-import { Stage, CamVideo } from "@/components/studio/Stage";
+import { Stage, CamVideo, StandbyView } from "@/components/studio/Stage";
+import { STANDBY_BUILTINS, standbyOk } from "@/lib/studio/standby";
 import { useCameras, bridge, type Camera } from "@/components/studio/useCameras";
 import { useListen, speechSupported } from "@/components/studio/useListen";
 import { BOOKS, TRANSLATIONS, loadTranslation, parseRef, passage, passageSlides, search, formatRef, type Translation, type TranslationCode, type Ref } from "@/lib/studio/bible";
@@ -73,6 +74,10 @@ function Console() {
   // Programs carry the show's look; every change goes to the output window at once.
   const put = useCallback((f: (p: Program) => Program) => setProgram(p => { const n = f(p); return { ...n, theme, rev: p.rev + 1 }; }), [theme]);
   useEffect(() => { setProgram(p => ({ ...p, theme, rev: p.rev + 1 })); }, [theme]);
+  // The standby screen chosen last time on this computer.
+  useEffect(() => {
+    try { const v = localStorage.getItem(STANDBY_KEY); if (v && standbyOk(v)) setProgram(p => (p.standby ? p : { ...p, standby: v, rev: p.rev + 1 })); } catch { /* private mode */ }
+  }, []);
   useEffect(() => {
     const b = bridge(); b.program = program; b.school = school;
     const m: OutputMessage = { type: "program", program, school };
@@ -150,6 +155,7 @@ function Console() {
       else if (e.key === "b" || e.key === "B") put(p => ({ ...p, black: !p.black }));
       else if (e.key === "c" || e.key === "C") put(p => ({ ...p, clear: !p.clear }));
       else if (e.key === "l" || e.key === "L") put(p => ({ ...p, logo: !p.logo }));
+      else if (e.key === "s" || e.key === "S") put(p => ({ ...p, holding: !p.holding }));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -202,7 +208,7 @@ function Console() {
   }, [code]);
 
   // Right-hand panels
-  const [tab, setTab] = useState<"bible" | "songs" | "cameras" | "listen" | "captions" | "add">("bible");
+  const [tab, setTab] = useState<"bible" | "songs" | "cameras" | "listen" | "captions" | "standby" | "add">("bible");
   const waiting = cams.cameras.filter(c => c.status === "waiting").length;
 
   const add = (it: Item) => { edit(s => ({ ...s, items: [...s.items, it] })); setMsg(`Added "${it.title}" to the order.`); };
@@ -220,6 +226,7 @@ function Console() {
         <button className={`${btn} ${dirty ? "bg-amber-400 text-black hover:bg-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={save} disabled={saving}>{saving ? "Saving…" : dirty ? "Save changes" : "Saved"}</button>
         <span className="mx-1 h-5 w-px bg-white/10" />
         <button className={`${btn} bg-brand-600 text-white hover:bg-brand-500`} onClick={openOutput}>Open output window</button>
+        <button className={`${btn} ${program.holding ? "bg-amber-400 text-black" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={() => put(p => ({ ...p, holding: !p.holding }))} title="S: show the standby screen (what is showing stays ready)">Standby</button>
         <button className={`${btn} ${program.black ? "bg-rose-600 text-white" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={() => put(p => ({ ...p, black: !p.black }))} title="B">Black</button>
         <button className={`${btn} ${program.clear ? "bg-amber-400 text-black" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={() => put(p => ({ ...p, clear: !p.clear }))} title="C">Clear</button>
         <button className={`${btn} ${program.logo ? "bg-emerald-500 text-black" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={() => put(p => ({ ...p, logo: !p.logo }))} title="L" disabled={!school.logo}>Logo</button>
@@ -257,7 +264,7 @@ function Console() {
               <div className="mb-1 flex items-center justify-between text-xs"><span className="font-semibold uppercase tracking-wider text-slate-400">Preview</span>
                 <button className={`${btn} bg-emerald-500 text-black hover:bg-emerald-400`} disabled={!preview} onClick={() => take(preview, current?.slides.indexOf(preview!) ?? undefined)}>Take live ⏎</button></div>
               {/* What the screen will look like once the preview is taken (into its panel, on a split screen). */}
-              <div className="overflow-hidden rounded-md ring-1 ring-white/15"><Stage program={preview ? showSlide(program, preview) : { ...program, slide: null, black: false, clear: false }} streams={cams.streams} school={school} monitor /></div>
+              <div className="overflow-hidden rounded-md ring-1 ring-white/15"><Stage program={preview ? showSlide(program, preview) : { ...program, slide: null, black: false, clear: false, holding: false, standby: null }} streams={cams.streams} school={school} monitor /></div>
             </div>
             <div>
               <div className="mb-1 flex items-center justify-between text-xs"><span className="font-semibold uppercase tracking-wider text-rose-300">● Live</span>
@@ -314,7 +321,7 @@ function Console() {
         {/* Tools */}
         <aside className="flex min-h-0 flex-col border-l border-white/10">
           <nav className="flex flex-wrap gap-1 border-b border-white/10 p-2 text-xs" role="tablist">
-            {([["bible", "Bible"], ["songs", "Songs"], ["cameras", `Cameras${waiting ? ` (${waiting})` : ""}`], ["listen", "Listen"], ["captions", "Captions & look"], ["add", "Add"]] as const).map(([id, label]) => (
+            {([["bible", "Bible"], ["songs", "Songs"], ["cameras", `Cameras${waiting ? ` (${waiting})` : ""}`], ["listen", "Listen"], ["captions", "Captions & look"], ["standby", "Standby screen"], ["add", "Add"]] as const).map(([id, label]) => (
               <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`rounded px-2 py-1 font-semibold ${tab === id ? "bg-white text-slate-900" : "text-slate-300 hover:bg-white/10"} ${id === "cameras" && waiting ? "animate-pulse" : ""}`}>{label}</button>
             ))}
           </nav>
@@ -337,6 +344,7 @@ function Console() {
               onRef={(r, show) => { if (!bible) return; const slides = passageSlides(bible, r).map(s => ({ kind: "bible" as const, title: s.title, body: s.body })); setCurrent({ key: `bible:${formatRef(r)}`, label: formatRef(r), slides }); setPos(-1); if (show) take(slides[0] ?? null, 0); else setPreview(slides[0] ?? null); }}
               onSong={(id, section, show) => { const s = songs.find(x => x.id === id); if (!s) return; const slides = songSlides(s.sections).map(sl => ({ kind: "song" as const, title: s.title, label: sl.label, lines: sl.lines })); const i = Math.max(0, slides.findIndex(x => x.label.startsWith(s.sections[section]?.label ?? "~"))); setCurrent({ key: `song:${s.id}`, label: s.title, slides }); if (show) take(slides[i] ?? null, i); else setPreview(slides[i] ?? null); }} /> : null}
             {tab === "captions" ? <CaptionsPanel program={program} put={put} theme={show.theme} setTheme={t => edit(s => ({ ...s, theme: t }))} /> : null}
+            {tab === "standby" ? <StandbyPanel program={program} put={put} school={school} onTake={s => take(s)} onAdd={add} /> : null}
             {tab === "add" ? <AddPanel onAdd={add} /> : null}
           </div>
         </aside>
@@ -649,6 +657,117 @@ function CaptionsPanel({ program, put, theme, setTheme }: { program: Program; pu
         <label className="block text-xs">Background picture link (https, optional)<input value={t.backgroundImage ?? ""} onChange={e => set({ backgroundImage: e.target.value.trim() || null })} placeholder="https://…" className={field} /></label>
         <button className={dark} onClick={() => setTheme({})}>Back to the standard look</button>
       </section>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Standby screen */
+
+const STANDBY_KEY = "ss-studio-standby";
+type Picture = { name: string; url: string; gif: boolean };
+
+/**
+ * What the audience sees when nothing is live (and when Standby is pressed): black, the school logo,
+ * a built-in moving background, or one of the school's own pictures or GIFs.
+ */
+function StandbyPanel({ program, put, school, onTake, onAdd }: {
+  program: Program; put: (f: (p: Program) => Program) => void; school: { name: string; logo: string | null } | null;
+  onTake: (s: Slide) => void; onAdd: (it: Item) => void;
+}) {
+  const [pictures, setPictures] = useState<Picture[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [link, setLink] = useState("");
+  const current = program.standby ?? null;
+
+  useEffect(() => {
+    let on = true;
+    fetch("/api/studio/pictures", { cache: "no-store" }).then(r => r.json().then(j => ({ ok: r.ok, j }))).then(({ ok, j }) => {
+      if (!on) return;
+      if (ok) setPictures(j.pictures ?? []); else { setPictures([]); setErr(j.error ?? "Could not load your pictures."); }
+    }).catch(() => { if (on) { setPictures([]); setErr("Could not load your pictures."); } });
+    return () => { on = false; };
+  }, []);
+
+  const choose = (v: string | null) => {
+    put(p => ({ ...p, standby: v }));
+    try { if (v) localStorage.setItem(STANDBY_KEY, v); else localStorage.removeItem(STANDBY_KEY); } catch { /* private mode */ }
+  };
+
+  async function upload(files: FileList) {
+    setBusy(true); setErr(null);
+    for (const f of Array.from(files)) {
+      const fd = new FormData(); fd.append("file", f);
+      const r = await fetch("/api/studio/pictures", { method: "POST", body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { setErr(`${f.name}: ${j.error ?? "could not upload"}`); continue; }
+      setPictures(ps => [j.picture as Picture, ...(ps ?? [])]);
+    }
+    setBusy(false);
+  }
+
+  async function remove(p: Picture) {
+    if (!confirm("Delete this picture?")) return;
+    const r = await fetch(`/api/studio/pictures?name=${encodeURIComponent(p.name)}`, { method: "DELETE" });
+    if (!r.ok) { setErr("Could not delete it."); return; }
+    setPictures(ps => (ps ?? []).filter(x => x.name !== p.name));
+    if (current === p.url) choose(null);
+  }
+
+  const tile = (v: string | null, label: string, key: string, extra?: React.ReactNode) => (
+    <div key={key} className={`group relative overflow-hidden rounded-md ring-2 ${current === v ? "ring-emerald-400" : "ring-transparent hover:ring-white/30"}`}>
+      <button type="button" className="block w-full text-left" onClick={() => choose(v)} title={`Use ${label}`}>
+        <div className="relative aspect-video w-full" style={{ containerType: "size" }}><StandbyView value={v} school={school} theme={program.theme} /></div>
+        <p className="truncate bg-black/60 px-1.5 py-0.5 text-[11px]">{current === v ? "✓ " : ""}{label}</p>
+      </button>
+      {extra}
+    </div>
+  );
+
+  const linkOk = /^https:\/\/\S+$/i.test(link.trim());
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-slate-300">What the audience sees when nothing is live. Press <b>Standby</b> (or S) at any time to show it; what was showing stays ready.</p>
+      <div className="flex gap-1">
+        <button className={`${btn} ${program.holding ? "bg-amber-400 text-black" : "bg-white/10 text-white hover:bg-white/20"}`} onClick={() => put(p => ({ ...p, holding: !p.holding }))}>{program.holding ? "Standby is showing: back to live" : "Show standby now"}</button>
+      </div>
+
+      <div>
+        <p className="mb-1 text-xs font-semibold text-slate-400">Built in</p>
+        <div className="grid grid-cols-2 gap-2">
+          {tile(null, "Black", "black")}
+          {STANDBY_BUILTINS.map(b => tile(`builtin:${b.id}`, b.label, b.id))}
+        </div>
+      </div>
+
+      <div>
+        <div className="mb-1 flex items-center justify-between">
+          <p className="text-xs font-semibold text-slate-400">Your pictures and GIFs</p>
+          <label className={`${btn} cursor-pointer bg-brand-600 text-white hover:bg-brand-500 ${busy ? "opacity-50" : ""}`}>
+            {busy ? "Uploading…" : "Upload"}
+            <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple className="sr-only" disabled={busy}
+              onChange={e => { if (e.target.files?.length) void upload(e.target.files); e.target.value = ""; }} />
+          </label>
+        </div>
+        {err ? <p className="mb-1 text-xs text-rose-300">{err}</p> : null}
+        {pictures === null ? <p className="text-xs text-slate-400">Loading…</p>
+          : !pictures.length ? <p className="text-xs text-slate-400">None yet. Upload JPG, PNG, WebP or GIF (up to 8 MB each).</p> : (
+            <div className="grid grid-cols-2 gap-2">
+              {pictures.map(p => tile(p.url, p.gif ? "GIF" : "Picture", p.name, (
+                <div className="absolute right-1 top-1 hidden gap-1 group-hover:flex">
+                  <button type="button" className="rounded bg-black/70 px-1.5 text-[10px] text-white hover:bg-black" title="Show it now as a slide" onClick={() => onTake({ kind: "image", url: p.url, title: "Picture" })}>Show</button>
+                  <button type="button" className="rounded bg-black/70 px-1.5 text-[10px] text-white hover:bg-black" title="Add it to the order as a picture slide" onClick={() => onAdd({ id: newItemId(), type: "image", title: p.gif ? "GIF" : "Picture", url: p.url })}>+ Order</button>
+                  <button type="button" className="rounded bg-rose-700 px-1.5 text-[10px] text-white" title="Delete" onClick={() => void remove(p)}>✕</button>
+                </div>
+              )))}
+            </div>
+          )}
+      </div>
+
+      <form className="flex gap-1" onSubmit={e => { e.preventDefault(); if (linkOk) { choose(link.trim()); setLink(""); } }}>
+        <input value={link} onChange={e => setLink(e.target.value)} placeholder="Or a picture / GIF link (https://…)" className={field} />
+        <button className={dark} disabled={!linkOk}>Use</button>
+      </form>
     </div>
   );
 }

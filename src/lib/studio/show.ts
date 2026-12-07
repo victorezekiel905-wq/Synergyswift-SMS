@@ -5,6 +5,7 @@
  * the browser. Pure.
  */
 import { z } from "zod";
+import { standbyOk } from "./standby";
 
 const id = z.string().min(1).max(40);
 const text = (n: number) => z.string().max(n);
@@ -83,6 +84,10 @@ export type Program = {
   ticker: string | null;
   /** Split screen, or null for one thing on the whole screen. */
   split?: Split | null;
+  /** What shows when nothing is live: null for black, "builtin:<id>" or a picture's address. */
+  standby?: string | null;
+  /** Show the standby screen now (what was showing stays ready). */
+  holding?: boolean;
   theme: Theme;
   /** Increases on every change, so a late message never replaces a newer one. */
   rev: number;
@@ -106,7 +111,9 @@ export const ProgramSchema = z.object({
   camera: z.string().uuid().nullable(), layout: z.enum(["full", "pip", "split", "lower"]),
   ticker: text(300).nullable(), theme: ThemeSchema, rev: z.number().int().min(0),
   split: z.object({ panels: z.array(SlideSchema.nullable()).min(2).max(3), active: z.number().int().min(0).max(2) })
-    .refine(s => s.active < s.panels.length, "active panel out of range").nullish()
+    .refine(s => s.active < s.panels.length, "active panel out of range").nullish(),
+  standby: z.string().max(2000).refine(standbyOk, "choose a standby picture from the list or an https:// link").nullish(),
+  holding: z.boolean().optional()
 });
 
 /** Changes the number of panels: 1 is the whole screen. What is showing stays on screen. */
@@ -124,9 +131,9 @@ export function setPanels(p: Program, count: 1 | 2 | 3): Program {
 
 /** Puts a slide on screen: into the chosen panel when the screen is split, else on the whole screen. */
 export function showSlide(p: Program, slide: Slide): Program {
-  if (!p.split) return { ...p, slide, black: false, clear: false };
+  if (!p.split) return { ...p, slide, black: false, clear: false, holding: false };
   const panels = p.split.panels.map((x, i) => (i === p.split!.active ? slide : x));
-  return { ...p, split: { ...p.split, panels }, black: false, clear: false };
+  return { ...p, split: { ...p.split, panels }, black: false, clear: false, holding: false };
 }
 
 /** Empties one panel of the split screen. */

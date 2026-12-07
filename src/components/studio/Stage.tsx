@@ -7,6 +7,7 @@
  */
 import { useEffect, useRef } from "react";
 import { DEFAULT_THEME, PANEL_NAMES, videoEmbed, type Program, type Slide } from "@/lib/studio/show";
+import { builtinOf } from "@/lib/studio/standby";
 
 export type Streams = Map<string, MediaStream>;
 
@@ -81,9 +82,65 @@ function SlideBody({ slide, streams, monitor, videoKey, k = 1, panel = false }: 
   );
 }
 
+const BUILTIN_BG: Record<string, string> = {
+  aurora: "linear-gradient(120deg,#0f2027,#2c5364,#6a3093,#1d976c,#0f2027)",
+  sunrise: "linear-gradient(160deg,#ff9a44,#fc6076,#6a3093,#ff9a44)",
+  ocean: "linear-gradient(200deg,#021b79,#0575e6,#00c6ff,#021b79)",
+  gold: "radial-gradient(circle at 50% 50%,#f5c542 0%,#7a5200 38%,#120d00 78%)"
+};
+const STARS = Array.from({ length: 70 }, (_, i) => `radial-gradient(${(i % 3) * 0.08 + 0.12}cqw ${(i % 3) * 0.08 + 0.12}cqw at ${(i * 37) % 100}% ${(i * 61 + 13) % 100}%, #fff, transparent)`).join(",");
+
+/** The standby screen: what the audience sees when nothing is live. Black when none is chosen. */
+export function StandbyView({ value, school, theme }: { value: string | null | undefined; school?: { name: string; logo: string | null } | null; theme?: Program["theme"] }) {
+  const b = builtinOf(value);
+  const bg = { ...DEFAULT_THEME, ...theme }.background;
+  let inner: React.ReactNode = null;
+  if (b === "logo") {
+    inner = (
+      <div className="absolute inset-0 grid place-items-center" style={{ background: bg }}>
+        {school?.logo ? <img src={school.logo} alt={school.name} className="max-h-[50%] max-w-[50%] object-contain" />
+          : <p className="px-[6cqw] text-center text-[5cqw] font-bold text-white">{school?.name ?? ""}</p>}
+      </div>
+    );
+  } else if (b === "stars") {
+    inner = (
+      <div className="absolute inset-0 bg-[#050816]">
+        <div className="absolute inset-0 animate-[ss-twinkle_4s_ease-in-out_infinite]" style={{ backgroundImage: STARS }} />
+        <div className="absolute inset-0 animate-[ss-twinkle_6s_ease-in-out_infinite_reverse] [transform:scale(1.3)_rotate(12deg)]" style={{ backgroundImage: STARS }} />
+      </div>
+    );
+  } else if (b === "gold") {
+    inner = <div className="absolute inset-0 bg-black"><div className="absolute inset-[-20%] animate-[ss-breathe_8s_ease-in-out_infinite]" style={{ background: BUILTIN_BG.gold }} /></div>;
+  } else if (b) {
+    inner = <div className="absolute inset-0 animate-[ss-pan_18s_ease_infinite]" style={{ background: BUILTIN_BG[b], backgroundSize: "400% 400%" }} />;
+  } else if (value) {
+    // A picture or GIF (GIFs move on their own).
+    inner = <img src={value} alt="" className="absolute inset-0 h-full w-full object-cover" />;
+  }
+  return (
+    <div className="absolute inset-0 bg-black">
+      {inner}
+      <style>{`@keyframes ss-pan { 0%,100% { background-position: 0% 50% } 50% { background-position: 100% 50% } }
+@keyframes ss-twinkle { 0%,100% { opacity: .35 } 50% { opacity: 1 } }
+@keyframes ss-breathe { 0%,100% { transform: scale(1); opacity: .75 } 50% { transform: scale(1.15); opacity: 1 } }`}</style>
+    </div>
+  );
+}
+
+/** Nothing live: no slide, panels, camera, logo, caption, message or background. */
+export const isIdle = (p: Program) => Boolean(p.holding) || (!p.slide && !p.split && !p.camera && !p.logo && !p.lowerThird && !p.ticker && !p.clear);
+
 export function Stage({ program, streams, school, monitor = false, videoKey, className = "" }: {
   program: Program; streams: Streams; school?: { name: string; logo: string | null } | null; monitor?: boolean; videoKey?: number; className?: string;
 }) {
+  // Nothing live (or Standby pressed): the standby screen, so the audience never sees an empty slide.
+  if (isIdle(program)) return (
+    <div className={`relative aspect-video w-full select-none overflow-hidden ${className}`} style={{ containerType: "size" }}>
+      <StandbyView value={program.standby} school={school} theme={program.theme} />
+      {program.black ? <div className="absolute inset-0 bg-black" /> : null}
+      {monitor && program.holding ? <span className="absolute left-[1.5cqw] top-[1.5cqw] rounded bg-amber-400 px-[1cqw] text-[3cqw] font-bold text-black">STANDBY</span> : null}
+    </div>
+  );
   const t = { ...DEFAULT_THEME, ...program.theme };
   const split = program.split && program.split.panels.length >= 2 ? program.split : null;
   // A split screen shows its panels instead of the one slide (cameras go into panels too).
