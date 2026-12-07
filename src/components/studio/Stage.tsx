@@ -10,32 +10,57 @@ import { DEFAULT_THEME, PANEL_NAMES, videoEmbed, type Program, type Slide } from
 
 export type Streams = Map<string, MediaStream>;
 
-export function CamVideo({ stream, muted = true, className = "" }: { stream: MediaStream | null | undefined; muted?: boolean; className?: string }) {
+export function CamVideo({ stream, muted = true, fit = "cover", className = "" }: { stream: MediaStream | null | undefined; muted?: boolean; fit?: "cover" | "contain"; className?: string }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const v = ref.current;
     if (!v) return;
     if (v.srcObject !== (stream ?? null)) v.srcObject = stream ?? null;
-    if (stream) v.play().catch(() => undefined);
+    if (!stream) return;
+    // The browser can stop a live picture (a second picture starting, a stall, the phone flipping
+    // cameras, a window in the background): start it again whenever that happens.
+    const go = () => {
+      if (v.srcObject !== stream) v.srcObject = stream;
+      if (v.paused || v.readyState < 2) v.play().catch(() => undefined);
+    };
+    go();
+    const evs = ["loadedmetadata", "pause", "stalled", "suspend", "emptied"] as const;
+    for (const e of evs) v.addEventListener(e, go);
+    stream.addEventListener?.("addtrack", go);
+    const t = window.setInterval(go, 1500);
+    return () => { for (const e of evs) v.removeEventListener(e, go); stream.removeEventListener?.("addtrack", go); window.clearInterval(t); };
   }, [stream]);
   return stream
-    ? <video ref={ref} autoPlay playsInline muted={muted} className={`h-full w-full bg-black object-cover ${className}`} />
+    ? <video ref={ref} autoPlay playsInline muted={muted} className={`h-full w-full bg-black ${fit === "contain" ? "object-contain" : "object-cover"} ${className}`} />
     : <div className={`grid h-full w-full place-items-center bg-slate-900 text-[2.2cqw] text-slate-400 ${className}`}>Camera not connected</div>;
+}
+
+/** A video file. If the browser will not start it with sound (often the case for a second video on a
+ *  split screen), it plays without sound rather than staying still. */
+function FileVideo({ src }: { src: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const v = ref.current;
+    if (!v) return;
+    v.play().catch(e => { if ((e as Error)?.name === "NotAllowedError") { v.muted = true; v.play().catch(() => undefined); } });
+  }, [src]);
+  return <video ref={ref} src={src} autoPlay playsInline controls={false} className="absolute inset-0 h-full w-full bg-black object-contain" />;
 }
 
 /** Font size that keeps long passages on one screen. */
 const fit = (chars: number, base: number) => base * Math.max(0.42, Math.min(1, Math.sqrt(260 / Math.max(chars, 1))));
 
 /** `k` enlarges the words in a narrow, tall split-screen panel (sizes follow the box's width). */
-function SlideBody({ slide, streams, monitor, videoKey, k = 1 }: { slide: Slide; streams: Streams; monitor?: boolean; videoKey?: number; k?: number }) {
+function SlideBody({ slide, streams, monitor, videoKey, k = 1, panel = false }: { slide: Slide; streams: Streams; monitor?: boolean; videoKey?: number; k?: number; panel?: boolean }) {
   if (slide.kind === "image") return <img src={slide.url} alt={slide.title ?? ""} className="absolute inset-0 h-full w-full object-contain" />;
-  if (slide.kind === "camera") return <div className="absolute inset-0"><CamVideo stream={streams.get(slide.cameraId)} /></div>;
+  // In a narrow split-screen panel the whole camera picture shows (not just its middle strip).
+  if (slide.kind === "camera") return <div className="absolute inset-0"><CamVideo stream={streams.get(slide.cameraId)} fit={panel ? "contain" : "cover"} /></div>;
   if (slide.kind === "video") {
     if (monitor) return <div className="absolute inset-0 grid place-items-center bg-black text-[3cqw] text-white/80">▶ {slide.title || "Video"}</div>;
     const v = videoEmbed(slide.url);
     return v.kind === "youtube"
       ? <iframe key={videoKey} src={v.src} title={slide.title ?? "Video"} className="absolute inset-0 h-full w-full" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen />
-      : <video key={videoKey} src={v.src} autoPlay playsInline controls={false} className="absolute inset-0 h-full w-full bg-black object-contain" />;
+      : <FileVideo key={videoKey} src={v.src} />;
   }
   if (slide.kind === "song") {
     const chars = slide.lines.join(" ").length;
@@ -99,7 +124,7 @@ export function Stage({ program, streams, school, monitor = false, videoKey, cla
         <div className="absolute inset-0 flex gap-[0.6cqw]">
           {split.panels.map((s, i) => (
             <div key={i} className={`relative h-full min-w-0 flex-1 overflow-hidden ${s && (s.kind === "image" || s.kind === "video" || s.kind === "camera") ? "bg-black" : ""}`} style={{ containerType: "size" }}>
-              {s ? <SlideBody slide={s} streams={streams} monitor={monitor} videoKey={videoKey} k={split.panels.length === 2 ? 1.5 : 1.9} /> : null}
+              {s ? <SlideBody slide={s} streams={streams} monitor={monitor} videoKey={videoKey} k={split.panels.length === 2 ? 1.5 : 1.9} panel /> : null}
               {/* On the operator's monitors only: which panel the next slide goes to. */}
               {monitor && split.panels.length > 1 ? (
                 <div className={`pointer-events-none absolute inset-0 ${i === split.active ? "ring-[0.5cqw] ring-inset ring-emerald-400" : "ring-1 ring-inset ring-white/20"}`}>

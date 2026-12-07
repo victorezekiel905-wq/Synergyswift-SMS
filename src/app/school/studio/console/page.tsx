@@ -434,6 +434,19 @@ function CamerasPanel({ cams, liveId, code, qr, onStart, onNewCode, onEnd, onPre
   const [max, setMax] = useState(5);
   const [approval, setApproval] = useState(true);
   const [note, setNote] = useState("");
+  const [to, setTo] = useState("all");
+  const [sent, setSent] = useState<string | null>(null);
+  // A message to one camera operator, or to all of them.
+  const tell = (text: string, target = to) => {
+    const msg = text.trim();
+    if (!msg) return;
+    const ready = cams.cameras.filter(c => c.status === "approved");
+    const list = target === "all" ? ready : ready.filter(c => c.id === target);
+    if (!list.length) return;
+    for (const c of list) void cams.command(c.id, { message: msg });
+    setSent(`Sent to ${target === "all" ? "all phones" : list[0]!.name}: “${msg}”`);
+    window.setTimeout(() => setSent(null), 4000);
+  };
   if (!liveId) return (
     <div className="space-y-3">
       <p className="text-slate-300">Up to five phones can be cameras. Each person opens <b>{typeof location !== "undefined" ? location.host : ""}/studio/join</b>, types a code and is let in by you. The video comes straight to this computer: best when the phones and this computer share the same Wi-Fi.</p>
@@ -496,9 +509,22 @@ function CamerasPanel({ cams, liveId, code, qr, onStart, onNewCode, onEnd, onPre
         </li>
       ))}</ul>
       {cams.cameras.some(c => c.status === "approved") ? (
-        <form className="flex gap-1" onSubmit={e => { e.preventDefault(); if (!note.trim()) return; for (const c of cams.cameras) if (c.status === "approved") void cams.command(c.id, { message: note.trim() }); setNote(""); }}>
-          <input value={note} onChange={e => setNote(e.target.value)} maxLength={140} placeholder="Message to all camera phones" className={field} /><button className={dark}>Send</button>
-        </form>
+        <div className="space-y-1.5 rounded-md bg-white/5 p-2">
+          <p className="text-xs font-semibold text-slate-300">Message the camera operators</p>
+          <form className="flex flex-wrap gap-1" onSubmit={e => { e.preventDefault(); if (!note.trim()) return; tell(note); setNote(""); }}>
+            <select value={cams.cameras.some(c => c.id === to && c.status === "approved") ? to : "all"} onChange={e => setTo(e.target.value)} className="rounded bg-white/10 px-1 text-xs" aria-label="Send to">
+              <option value="all">All phones</option>
+              {cams.cameras.filter(c => c.status === "approved").map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+            <input value={note} onChange={e => setNote(e.target.value)} maxLength={140} placeholder="Type a message" className={`${field} min-w-0 flex-1`} /><button className={dark}>Send</button>
+          </form>
+          <div className="flex flex-wrap gap-1">
+            {["You are live", "Stand by", "Zoom in", "Zoom out", "Hold steady", "Move left", "Move right", "Turn the phone sideways"].map(q => (
+              <button key={q} type="button" className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-white hover:bg-white/20" onClick={() => tell(q, cams.cameras.some(c => c.id === to && c.status === "approved") ? to : "all")}>{q}</button>
+            ))}
+          </div>
+          {sent ? <p className="text-[11px] text-emerald-300">{sent}</p> : null}
+        </div>
       ) : null}
     </div>
   );
