@@ -10,6 +10,7 @@
  *    once, whichever server answers.
  */
 import { batchable, MAX_BATCH } from "@/lib/batch-paths";
+import { keepsOriginals, shrinkForm } from "@/lib/image-shrink";
 
 const FRESH_MS = 10_000;
 /** How long the first read waits for others to join its batch. */
@@ -28,20 +29,31 @@ export function onWrite(f: () => void) { writeListeners.add(f); return () => wri
 /** The header that asks the server for fresh data, for a few seconds after a save. */
 export function freshHeader(): Record<string, string> { return Date.now() - lastWriteAt < FRESH_MS ? { "x-ss-fresh": "1" } : {}; }
 
-/** Notices every save to this site's API, whichever part of the app sends it (installed once). */
+/**
+ * Notices every save to this site's API, whichever part of the app sends it (installed once), and makes
+ * the photos in any upload form smaller first (lib/image-shrink.ts).
+ */
 export function installWriteTracker() {
   if (typeof window === "undefined" || (window as { __ssWrites?: boolean }).__ssWrites) return;
   (window as { __ssWrites?: boolean }).__ssWrites = true;
   const original = window.fetch.bind(window);
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    let path: string | null = null;
     try {
       const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
       if (method !== "GET" && method !== "HEAD") {
         const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         const u = new URL(raw, window.location.href);
-        if (u.origin === window.location.origin && u.pathname.startsWith("/api/") && u.pathname !== "/api/vitals" && u.pathname !== "/api/errors") noteWrite();
+        if (u.origin === window.location.origin && u.pathname.startsWith("/api/")) {
+          path = u.pathname;
+          if (path !== "/api/vitals" && path !== "/api/errors") noteWrite();
+        }
       }
     } catch { /* never stop a request because it could not be looked at */ }
+    if (path && init?.body instanceof FormData && !keepsOriginals(path)) {
+      const body = init.body;
+      return shrinkForm(body).catch(() => null).then(small => original(input, small ? { ...init, body: small } : init));
+    }
     return original(input, init);
   };
 }

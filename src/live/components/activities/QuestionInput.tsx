@@ -5,6 +5,7 @@ import { ReadAloud } from "@/live/components/ReadAloud";
 import { Whiteboard } from "@/live/components/slides/Whiteboard";
 import { Textarea } from "@/live/components/ui";
 import { useSignedUrl } from "@/live/lib/media";
+import { shrinkImage } from "@/lib/image-shrink";
 import { createClient } from "@/live/lib/supabase/client";
 import type { Item, PublicQuestion, Stroke } from "@/live/lib/types";
 import { cn } from "@/live/lib/utils";
@@ -330,10 +331,11 @@ function FileAnswer({ value, onChange, disabled, prefix }: { value: Answer; onCh
           <span className="block truncate text-sm text-ink-500">{value.name ? `Attached: ${String(value.name)}` : "Take a photo of your work, or choose a file (up to 50 MB)."}</span>
         </span>
         <input type="file" className="sr-only" aria-label="Attach your file" accept="image/*,application/pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt" disabled={off} onChange={async (e) => {
-          const file = e.target.files?.[0];
-          if (!file || !prefix) return;
-          if (file.size > 50 * 1024 * 1024) { setErr("Files must be under 50 MB."); return; }
+          const picked = e.target.files?.[0];
+          if (!picked || !prefix) return;
+          if (picked.size > 50 * 1024 * 1024) { setErr("Files must be under 50 MB."); return; }
           setBusy(true); setErr(null);
+          const file = await shrinkImage(picked);
           const path = `${prefix}/${crypto.randomUUID()}-${file.name.replace(/[^A-Za-z0-9._-]+/g, "_")}`;
           const { error } = await createClient().storage.from("live-submissions").upload(path, file);
           setBusy(false);

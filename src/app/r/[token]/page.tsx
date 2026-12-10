@@ -6,6 +6,7 @@ import { verifyCard } from "@/lib/report-sign";
 import ReportCardView from "@/components/results/ReportCardView";
 import PrintButton from "./PrintButton";
 import { sessionUser } from "@/lib/auth";
+import { schoolCached } from "@/lib/shared-cache";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Report card", robots: { index: false, follow: false } };
@@ -34,7 +35,10 @@ export default async function ReportCardPage(props: { params: Promise<{ token: s
     const { data: me } = user ? await sb.from("users").select("tenant_id,role").eq("id", user.id).maybeSingle() : { data: null };
     if (!me || me.tenant_id !== card.tenant_id || ["student", "parent"].includes(me.role)) notFound();
   }
-  const { data: school } = await svc.from("tenant_settings").select("*").eq("tenant_id", card.tenant_id).maybeSingle();
+  // The same for every card of the school: on results day thousands of parents open their child's card
+  // within the hour, so one read is shared (dropped as soon as the school changes its settings).
+  const school = await schoolCached({ tenant: card.tenant_id, audience: "member", key: "report-card:settings", tables: ["tenant_settings"], ttlMs: 10 * 60_000 },
+    async () => (await svc.from("tenant_settings").select("*").eq("tenant_id", card.tenant_id).maybeSingle()).data);
   const h = await headers();
   const env = process.env.NEXT_PUBLIC_APP_URL;
   const origin = env && !env.includes("localhost") ? env.replace(/\/$/, "") : `${h.get("x-forwarded-proto")?.split(",")[0] ?? "https"}://${h.get("x-forwarded-host") ?? h.get("host")}`;
